@@ -1,0 +1,423 @@
+// Copyright © 2026 @EianLu. All rights reserved. See LICENSE.md.
+import AppKit
+import simd
+
+// 合并后用实际动作和舞台跑时间线。只调 begin，不创建窗口和 Metal 设备。
+@main @MainActor
+struct IntegratedChecks {
+    // 盒子取舞台命中区的尺寸。两盘只绕 z 转，投影到各自局部轴即可查是否相交。
+    static func checkClearance() {
+        func radius(_ m: Matrix, _ axis: Four) -> Float {
+            let q = abs(m.transpose * axis)
+            return 0.7554*q.x + 0.483*q.y + 0.08*q.z
+        }
+        var closest = Float.infinity
+        for frame in 0...1000 {
+            let k = Float(frame)/1000
+            for t in [StageTape.returned*k, StageTape.returned+(StageTape.replaced-StageTape.returned)*k] {
+                for i in 0..<6 {
+                    let a = StageTape.exchange(i,t)
+                    for j in 0..<6 where i != j {
+                        let b = StageTape.open[j]
+                        var gap = -Float.infinity
+                        for v in [a.columns.0,a.columns.1,b.columns.0,b.columns.1,b.columns.2] {
+                            let axis = normalize(v)
+                            let d = abs(dot(a.columns.3-b.columns.3,axis))
+                            gap = max(gap,d-radius(a,axis)-radius(b,axis))
+                        }
+                        closest = min(closest,gap)
+                    }
+                }
+            }
+        }
+        precondition(closest > 0)
+        print("换带与静止邻盘的包围盒最小分离量 \(closest)")
+    }
+
+    static func checkRefresh() throws {
+        let stage = Stage(root: URL(fileURLWithPath: "."), musicPID:{ 42 })
+        var sessions = [Bool](), covers = [[String]](), plays = [String]()
+        stage.onEvent = { event in
+            switch event {
+            case .selecting(let active): sessions.append(active)
+            case .covers(let page): covers.append(page.missing)
+            case .play(let item): plays.append(item.id)
+            default: break
+            }
+        }
+        func tape(_ n: Int) -> TapeItem { TapeItem(id:"pl-\(n)",kind:.playlist,name:"🎧 \(n)",artist:"") }
+        func advance(_ frames: Int) { for _ in 0..<frames { stage.advance(1/60) } }
+        func reach(_ step: Stage.Step) throws {
+            for _ in 0..<900 {
+                if stage.step == step { return }
+                advance(1)
+            }
+            throw Failure("更新期间未能从 \(stage.step) 到达 \(step)")
+        }
+        let context = CGContext(data:nil,width:300,height:300,bitsPerComponent:8,bytesPerRow:0,
+                                space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)
+        guard let art = context?.makeImage() else { throw Failure("无法生成假封面") }
+        var list = (0..<13).map(tape)
+        stage.setLibrary(list)
+        stage.begin(Motion(seed:318),half:8)
+        try reach(.browse)
+        precondition(sessions == [true] && covers == [list.prefix(6).map(\.id)])
+        for item in list.prefix(6) { stage.setCover(art,for:item.id) }
+        let first = stage.shelf
+        stage.setLibrary(list); advance(2)
+        precondition(stage.step == .browse && covers.last == [])
+        for i in 0..<6 { precondition(first[i]?.cover != nil && first[i]?.cover === stage.shelf[i]?.cover) }
+
+        // 悬停、按下时连续收到两版，只在松开后换成最后一版。
+        stage.point(1)
+        list[1] = tape(18); stage.setLibrary(list); advance(60)
+        stage.hold(true); stage.point(nil)
+        list[1] = tape(19); list[4] = tape(20); stage.setLibrary(list); advance(60)
+        precondition(stage.step == .browse && stage.shelf[1]?.id == first[1]?.id)
+        stage.hold(false); advance(1)
+        var moved = Set<Int>()
+        for _ in 0..<45 {
+            advance(1)
+            for i in 0..<6 where stage.positions[i] != StageTape.open[i] { moved.insert(i) }
+            for i in [0,2,3,5] { precondition(first[i]?.cover === stage.shelf[i]?.cover) }
+        }
+        precondition(stage.step == .browse && moved == [1,4] && stage.positions == StageTape.open)
+        precondition(covers.last == ["pl-19","pl-20"] && stage.shelf[1]?.id == "pl-19")
+        stage.setCover(art,for:"pl-1")
+        precondition(stage.shelf[1]?.cover == nil)
+
+        // 两盘对调时图片跟着走。点运动中的盘不误选，撤销翻页也要撤销排队的回车。
+        stage.setCover(art,for:"pl-19"); stage.setCover(art,for:"pl-20")
+        let before = stage.shelf
+        list.swapAt(1,4); stage.setLibrary(list)
+        try reach(.exchange)
+        stage.tap(.tape(1)); stage.turn(1); stage.enterKey(); stage.turn(-1)
+        try reach(.browse)
+        precondition(stage.page == 0 && plays.isEmpty && covers.last == [])
+        precondition(stage.shelf[1]?.cover === before[4]?.cover && stage.shelf[4]?.cover === before[1]?.cover)
+
+        // 收拢和摊开时不改贴纸，翻完再按当前页取图。末页消失才往前退。
+        stage.turn(1)
+        let second = list[6..<12].map(\.id)
+        list[7] = tape(21); stage.setLibrary(list)
+        try reach(.browse)
+        precondition(stage.page == 1 && stage.shelf[1]?.id == "pl-7" && covers.last == second)
+        for id in second { stage.setCover(art,for:id) }
+        try reach(.exchange); try reach(.browse)
+        precondition(stage.page == 1 && stage.shelf[1]?.id == "pl-21" && covers.last == ["pl-21"])
+        stage.turn(1); try reach(.deal)
+        list.removeLast(); stage.setLibrary(list)
+        try reach(.browse)
+        precondition(stage.page == 2 && stage.shelf[0]?.id == "pl-12")
+        try reach(.exchange); try reach(.browse)
+        precondition(stage.page == 1 && covers.last == list[6..<12].map(\.id))
+
+        // 局部换带时能选静止的盘。刚选的盘随后被删，也不能改放同槽的新盘。
+        list[8] = tape(25); stage.setLibrary(list)
+        try reach(.exchange)
+        stage.tap(.tape(1)); try reach(.insert)
+        let count = covers.count
+        list[7] = tape(22); stage.setLibrary(list)
+        try reach(.wait)
+        precondition(plays == ["pl-21"] && stage.loaded?.id == "pl-21")
+        stage.nowPlaying(NowPlaying(playing:true,title:"🎧",artist:""))
+        try reach(.sit)
+        precondition(sessions == [true,false] && covers.count == count)
+        stage.summon(); try reach(.browse)
+        precondition(sessions == [true,false,true] && stage.playing && stage.loaded?.id == "pl-21")
+        precondition(covers.last == list[6..<12].map(\.id) + ["pl-21"])
+        list[8] = tape(23); stage.setLibrary(list)
+        try reach(.exchange)
+        list[8] = tape(24); stage.setLibrary(list)
+        stage.dismiss(); try reach(.idle)
+        precondition(sessions == [true,false,true,false] && stage.playing && plays.count == 1)
+        stage.begin(Motion(seed:319),half:8)
+        precondition(stage.page == 1 && stage.shelf[2]?.id == "pl-24" && covers.last == list[6..<12].map(\.id) + ["pl-21"])
+        stage.dismiss(); try reach(.idle)
+        print("局部换带通过，覆盖图像复用、按住、悬停、更新合并、途中翻页、末页缩减、装盘、收起与再叫出")
+    }
+
+    @MainActor final class Timeline {
+        var pid: pid_t? = 42
+        lazy var stage = Stage(root:URL(fileURLWithPath:"."),musicPID:{ [weak self] in self?.pid })
+        var plays = [String](), actions = [String](), pages = [CoverPage]()
+        static func tapes(_ range: Range<Int>) -> [TapeItem] {
+            range.map { TapeItem(id:"pl-\($0)",kind:.playlist,name:"测试 \($0)",artist:"") }
+        }
+        init(_ count: Int = 12) throws {
+            stage.onEvent = { [weak self] event in
+                guard let self else { return }
+                switch event {
+                case .play(let item): plays.append(item.id)
+                case .fix(let action): actions.append(action ?? "nil")
+                case .covers(let page): pages.append(page)
+                default: break
+                }
+            }
+            stage.setLibrary(Self.tapes(0..<count))
+            stage.begin(Motion(seed:7),half:22)
+            try reach(.browse)
+        }
+        func advance(_ frames: Int) { for _ in 0..<frames { stage.advance(1/60) } }
+        func reach(_ target: Stage.Step) throws {
+            for _ in 0..<900 where stage.step != target { advance(1) }
+            if stage.step != target { throw Failure("未能从 \(stage.step) 到达 \(target)") }
+        }
+    }
+
+    static func image() throws -> CGImage {
+        guard let image = CGContext(data:nil,width:2,height:2,bitsPerComponent:8,bytesPerRow:8,
+                                    space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage()
+        else { throw Failure("无法生成假封面") }
+        return image
+    }
+
+    static func checkQueuedReturn() throws {
+        var failures = 0
+        for empty in [false,true] {
+            let test = try Timeline(), stage = test.stage
+            stage.turn(1); try test.reach(.deal); test.advance(44)
+            precondition(stage.step == .deal && stage.shelf[0]?.id == "pl-6")
+            stage.enterKey()
+            stage.setLibrary(empty ? [] : Timeline.tapes(20..<32))
+            if empty { stage.notice(Notice(text:"测试",button:"打开",action:"music")) }
+            test.advance(300)
+            print("M4 展带第 44 帧回车，换\(empty ? "空库" : "新库")后播放 \(test.plays)，提示动作 \(test.actions)")
+            if !test.plays.isEmpty || !test.actions.isEmpty || stage.step != .browse ||
+                stage.shelf[0]?.id != (empty ? nil : "pl-26") { failures += 1 }
+        }
+        if failures > 0 { throw Failure("换库仍消费旧回车，失败 \(failures) 项") }
+        for quit in [false,true] {
+            let test = try Timeline(), stage = test.stage
+            stage.turn(1); stage.enterKey()
+            var replies = 0
+            if quit { stage.quit { replies += 1 } } else { stage.dismiss() }
+            try test.reach(.idle)
+            precondition(test.plays.isEmpty && test.actions.isEmpty && replies == (quit ? 1 : 0))
+        }
+        let test = try Timeline(18), stage = test.stage
+        stage.turn(1); stage.turn(1); stage.enterKey()
+        try test.reach(.deal)
+        let art = try image()
+        stage.setCover(art,for:"pl-12")
+        try test.reach(.wait)
+        precondition(test.plays == ["pl-12"] && stage.loaded?.cover === art)
+        // 目标页只剩仓里的磁带。排队回车不能打开提示。
+        try test.reach(.sit)
+        stage.setLibrary(Timeline.tapes(0..<13))
+        stage.summon(); try test.reach(.browse)
+        stage.turn(-1); try test.reach(.browse)
+        stage.notice(Notice(text:"测试",button:"打开",action:"music"))
+        stage.turn(1); stage.enterKey(); test.advance(220)
+        precondition(test.plays.count == 1 && test.actions.isEmpty && stage.step == .browse)
+    }
+
+    static func checkMusicClosed() throws {
+        for swap in [false,true] {
+            let test = try Timeline(), stage = test.stage
+            stage.select(0)
+            if swap {
+                try test.reach(.sit)
+                stage.summon(); try test.reach(.browse)
+                stage.select(1)
+            }
+            test.advance(12)
+            precondition(stage.step == (swap ? .swap : .insert))
+            test.plays.removeAll()
+            test.pid = nil
+            stage.musicClosed(42)
+            if swap { stage.ended() }
+            try test.reach(.browse)
+            precondition(test.plays.isEmpty && stage.loaded == nil && !stage.loadingSong)
+            // 原本没开或已换进程时，迟到的退出通知不能撤掉主动选择。
+            if swap { test.pid = 73 }
+            stage.select(2); stage.musicClosed(42)
+            try test.reach(.wait)
+            precondition(test.plays == ["pl-2"])
+        }
+        let test = try Timeline(), stage = test.stage
+        stage.turn(1); stage.enterKey(); stage.musicClosed(42); test.advance(300)
+        precondition(stage.step == .browse && test.plays.isEmpty)
+        stage.select(1); test.advance(12); test.pid = nil
+        try test.reach(.browse)
+        precondition(test.plays.isEmpty && stage.loaded == nil)
+        test.pid = 73
+        stage.select(1); stage.dismiss(); try test.reach(.idle)
+        precondition(test.plays == ["pl-7"])
+        print("V1 装带和换盘第 12 帧关闭均无播放请求，迟到通知、主动再选和普通收起通过")
+    }
+
+    static func checkCoverDelivery() throws {
+        let first = try image(), next = try image()
+        for sameIDs in [false,true] {
+            let test = try Timeline(), stage = test.stage
+            let clock = StubClock(), music = StubMusic()
+            let library = AppLibrary(music:music,stage:stage,notes:AppNotices(stage,clock),clock:clock,store:nil)
+            stage.onEvent = { [weak test, weak library] event in
+                switch event {
+                case .selecting(let active): library?.selecting(active)
+                case .covers(let page): test?.pages.append(page); library?.request(page)
+                default: break
+                }
+            }
+            defer { stage.onEvent = nil; library.shutdown() }
+            func waitForShelf() throws {
+                let until = Date().addingTimeInterval(4)
+                while library.reading {
+                    if Date() > until { throw Failure("模拟资料库超时") }
+                    RunLoop.main.run(until:Date().addingTimeInterval(0.002))
+                }
+            }
+            library.setActive(true)
+            stage.select(0); test.advance(12)
+            let list = Timeline.tapes(sameIDs ? 0..<12 : 20..<32)
+            let rows = list.map { "{\"id\":\"\($0.id)\",\"kind\":\"playlist\",\"name\":\"测试\",\"count\":1}" }
+            music.libraryReply = ("{\"items\":[" + rows.joined(separator:",") + "]}",true)
+            music.getArt = { _, reply in reply(next) }
+            library.refresh(); try waitForShelf(); clock.advance(0.4)
+            // 模拟老请求先回来，落页后必须再按新名单补齐。
+            for item in list.prefix(6) { stage.setCover(first,for:item.id) }
+            try test.reach(.sit)
+            precondition(test.pages.count == 1 && music.artIDs.isEmpty)
+            stage.summon(); try waitForShelf(); try test.reach(.browse)
+            clock.advance(0.4)
+            guard let page = test.pages.last else { throw Failure("回选时未请求封面") }
+            let ids = list.prefix(6).map(\.id) + (sameIDs ? [] : ["pl-0"])
+            precondition(page.recheck && page.visible == ids && page.missing == (sameIDs ? [] : ids))
+            precondition(music.refreshedIDs == list.prefix(6).map(\.id))
+            precondition(stage.shelf.allSatisfy { $0?.cover === next })
+            if sameIDs { precondition(stage.loaded?.cover === next) }
+            clock.advance(2)
+            precondition(music.artIDs.count == 6)
+            stage.setCover(nil,for:"pl-0")
+            precondition(stage.loaded?.cover == nil && (!sameIDs || stage.shelf[0]?.cover == nil))
+            stage.turn(1); try test.reach(.browse)
+            precondition(test.pages.last?.recheck == false && test.pages.last?.visible.count == 7)
+        }
+        let large = try Timeline(50_001)
+        large.stage.turn(-1); try large.reach(.browse)
+        precondition(large.stage.page == 8333 && large.pages.last?.visible.count == 3)
+        large.stage.dismiss(); try large.reach(.idle)
+        precondition(large.stage.shelf.allSatisfy { $0 == nil })
+        // 带图样片在换页前收到更新，收起后再次叫出也不能留下旧图。
+        let preload = try Timeline()
+        var rows = Timeline.tapes(20..<32)
+        for i in rows.indices { rows[i].cover = first }
+        preload.stage.setLibrary(rows)
+        try preload.reach(.exchange); try preload.reach(.browse)
+        precondition(preload.stage.shelf.allSatisfy { $0?.cover === first })
+        preload.stage.hold(true); preload.stage.setLibrary(rows)
+        preload.stage.dismiss(); try preload.reach(.idle)
+        preload.stage.begin(Motion(seed:8),half:22)
+        precondition(preload.pages.last?.missing == rows.prefix(6).map(\.id))
+        print("V2 装带时未提前取图，回选新编号 6/6、同编号可选 5/5，含仓位最多 7 图，50001 盘末页 3 盘")
+    }
+
+    static func main() throws {
+        try checkQueuedReturn()
+        try checkMusicClosed()
+        try checkCoverDelivery()
+        checkClearance()
+        try checkRefresh()
+        let stage = Stage(root: URL(fileURLWithPath: "."), musicPID:{ 42 })
+        let clock = StubClock(), audio = StubAudio(), music = StubMusic()
+        let app = App(stage: stage, music: music, audio: audio, appearance: Appearance(defaults: StubDefaults()),
+                      store: nil, clock: clock)
+        let records = (0..<13).map { "{\"id\":\"pl-\($0)\",\"kind\":\"playlist\",\"name\":\"💿\",\"count\":2}" }
+        music.libraryReply = ("{\"signature\":\"original\",\"items\":[" + records.joined(separator: ",") + "]}", true)
+        func waitForShelf() throws {
+            let limit = Date().addingTimeInterval(3)
+            while app.library.reading {
+                if Date() > limit { throw Failure("读库未完成") }
+                RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+            }
+        }
+        func advance(_ frames: Int) {
+            for _ in 0..<frames {
+                clock.advance(1/60)
+                stage.advance(1/60)
+            }
+        }
+        func reach(_ step: Stage.Step) throws {
+            for _ in 0..<900 {
+                if stage.step == step { return }
+                advance(1)
+            }
+            throw Failure("未能从 \(stage.step) 到达 \(step)")
+        }
+        app.start(atLogin: true)
+        app.refresh()
+        try waitForShelf()
+        app.toggleFestival()
+        stage.begin(Motion(seed: 123), half: 8)
+        try waitForShelf()
+        try reach(.browse)
+        precondition(stage.festival && app.shown && stage.available(0) && music.artIDs.count == 6)
+        // 刚轻查完就换一盘。用比实测稍长的脚本延迟，连同动作一起计时。
+        music.holdProbe = true
+        advance(190)
+        precondition(music.probeAnswers.count == 1)
+        music.probeAnswers[0]("original")
+        let start = clock.now
+        advance(181)
+        precondition(music.probeAnswers.count == 2)
+        music.holdRead = true
+        advance(12)
+        music.probeAnswers[1]("changed")
+        var changed = records
+        changed[2] = #"{"id":"pl-E","kind":"playlist","name":"新选集","count":2}"#
+        advance(42)
+        music.readAnswers[0]("{\"signature\":\"changed\",\"items\":[" + changed.joined(separator: ",") + "]}",true)
+        try waitForShelf()
+        try reach(.exchange); try reach(.browse)
+        precondition(stage.shelf[2]?.id == "pl-E" && clock.now-start < 5)
+        print("模拟轻查 0.2 秒、读库 0.7 秒，从资料变动到新盘升起共 \(clock.now-start) 秒")
+        music.holdRead = false; music.holdProbe = false
+        app.refresh(); try waitForShelf()
+        try reach(.exchange); try reach(.browse)
+        stage.turn(-1); try reach(.browse)
+        precondition(stage.page == 2 && stage.available(0) && !stage.available(1) && music.artIDs.last == "pl-12")
+        stage.turn(1); stage.enterKey()
+        try reach(.insert)
+        app.refresh()
+        try waitForShelf()
+        try reach(.sit)
+        precondition(audio.active && stage.playing && stage.mode == .corner && stage.loaded?.id == "pl-0")
+        stage.receive(Pulse(level: 0.6, energy: 0.3, live: true))
+        advance(1)
+        precondition(stage.motion.pulse.live)
+        stage.press(0); advance(16)
+        music.info = Playback(state: .paused, position: 3, owned: true)
+        stage.press(1); advance(16)
+        precondition(!stage.playing && !audio.active)
+        music.info = Playback(state: .playing, title: "下一首", position: 1, owned: true)
+        stage.press(2); advance(16)
+        precondition(stage.playing && audio.active && music.commands == ["previous track", "playpause", "next track"])
+        stage.summon()
+        try reach(.browse)
+        precondition(!stage.available(0) && stage.available(1))
+        let prior = music.artIDs.count
+        stage.turn(1); try reach(.browse)
+        let requested = Array(music.artIDs.dropFirst(prior))
+        let page = (6...11).map { "pl-\($0)" }
+        precondition(requested == page || requested == page + ["pl-0"])
+        stage.select(1); try reach(.sit)
+        precondition(stage.loaded?.id == "pl-7")
+        music.info = Playback(state: .stopped)
+        app.playback.changed(.stopped)
+        try reach(.browse)
+        precondition(stage.loaded == nil && stage.note?.text == L("finished") && !audio.active)
+        music.playReply = ("removed", false)
+        stage.enterKey(); try reach(.insert); try reach(.browse)
+        precondition(stage.loaded == nil && stage.note?.action == "reload")
+        stage.setLowPower(true)
+        precondition(stage.fps == 30)
+        stage.dismiss()
+        try reach(.idle)
+        precondition(stage.mode == .hidden && !app.shown && !audio.active && stage.motion == nil)
+        var done = false
+        app.beginQuit { done = true }
+        precondition(done)
+        print("原生动作和舞台无窗口联测通过，覆盖新春、翻页、末页、回车、刷新、装盘、接拍、三个按钮、换盘、播完、删歌、低电量、收起与退出")
+    }
+}

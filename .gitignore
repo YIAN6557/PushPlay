@@ -1,0 +1,11 @@
+.DS_Store
+._*
+*.app/
+*.app.bak/
+*.zip
+*.dSYM/
+*.log
+.build/
+DerivedData/
+__pycache__/
+_旧版本/
