@@ -300,6 +300,7 @@ private final class StagePanel: NSPanel {
             if case .tape(let i) = target ?? hit(p,rest:true) { slot = i }
             overTape = slot != nil
             if !keyboard { stage.point(slot) }
+            if moved && (target != nil || slot != nil) { stage.touch() }
         }
         // 视线可以越过透明面板，点击仍只认上面的像素命中。
         let frame = panel.frame, margin = layout.ppu * 1.3

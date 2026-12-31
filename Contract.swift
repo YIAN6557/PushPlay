@@ -68,7 +68,7 @@ extension StageControl {
 
 // 表演：浣熊全身、推车位移、舱盖、抽屉、夹爪和选中的那一盘，手和物体要对上，所以归一处管
 enum Cue {
-    case enter, open, browse, hover(Int?), choose(Int), waitLoading, firstBeat, park, nextSong, pause, resume
+    case enter, open, browse, hover(Int?), choose(Int), waitLoading, firstBeat, park, rest, nextSong, pause, resume
     case touched, reopen, leave
 }
 

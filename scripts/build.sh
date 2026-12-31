@@ -99,7 +99,7 @@ def run(*args):
 
 def build():
     info = plistlib.loads(read(Path('Info.plist')))
-    require(info['CFBundleIdentifier'] == 'local.pushplay.app' and info['CFBundleShortVersionString'] == '1.0.1'
+    require(info['CFBundleIdentifier'] == 'local.pushplay.app' and info['CFBundleShortVersionString'] == '1.0.2'
             and info['CFBundleExecutable'] == 'PushPlay' and info['LSMinimumSystemVersion'] == '15.0',
             '请核对 Info.plist 的标识、版本和最低系统')
     actors = info['PushPlayCharacters']

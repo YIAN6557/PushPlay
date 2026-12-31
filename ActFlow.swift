@@ -13,7 +13,7 @@ final class ActFlow {
     private(set) var transfer: ActTransfer, hover: Int?, settled = true
     private var wheel: Float = 0, brake: Float = 0, origin: Float = 0, delay: Float = 0, duration: Float = 0
     private var startRide: Float = 0, opening: Float = 0, route: ActWalk?, descending = false
-    private var queued: Cue?, parking = false, hurry: Float = 1
+    private var queued: Cue?, parking = false, resting = false, hurry: Float = 1
     private var x: Float { car.root.columns.3.x }
     private var scale: Float { car.root.columns.0.x }
     private var browseX: Float = 0, parkX: Float?
@@ -91,6 +91,7 @@ final class ActFlow {
         startRide = ride
         opening = 0
         parking = false
+        resting = false
         delay = 0
         let half = parkX == nil ? max(3,min(100,half)) : half
         func travel(_ to: Float, _ size: Float, _ seconds: Float) {
@@ -123,7 +124,9 @@ final class ActFlow {
             mode = .inserting
             settled = true
         case .firstBeat: part = .beat
-        case .park:
+        case .park, .rest:
+            // 没人选带时也停到角落，不等音乐就坐上去。
+            if case .rest = signal { resting = true }
             part = .park
             mode = .parking
             delay = origin*0.39
@@ -200,7 +203,7 @@ final class ActFlow {
                 mode = .corner
                 let target = corner(half)
                 car.root.columns.3.x += (target-x)*(1-exp(-dt*14))
-                if ride == 0 && stopped >= 0.27 && playing && music >= 0.25 { parking = true }
+                if ride == 0 && stopped >= 0.27 && (resting || playing && music >= 0.25) { parking = true }
                 if parking && !wasDizzy { ride = min(ActRig.land,ride+tick) }
                 settled = ride == ActRig.land || !parking && !playing && stopped >= 0.27
             }

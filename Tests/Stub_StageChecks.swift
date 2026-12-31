@@ -444,6 +444,101 @@ struct IntegratedChecks {
         print("V2 装带时未提前取图，回选新编号 6/6、同编号可选 5/5，含仓位最多 7 图，50001 盘末页 3 盘")
     }
 
+    // 摊开磁带后没人理，满十五秒就收好、缩小、坐回车上。再点一下，磁带重新摊开。
+    static func checkIdle() throws {
+        func count(_ test: Timeline) -> Double {
+            var frames = 0
+            while test.stage.step == .browse && frames < 3600 { test.advance(1); frames += 1 }
+            return Double(frames)/60
+        }
+        func rested(_ test: Timeline) throws {
+            let stage = test.stage, half = stage.motion.halfWidth
+            try test.reach(.sit)
+            let root = stage.motion.car.root.columns
+            precondition(stage.motion.seated && stage.mode == .corner && root.0.x == ActFlow.parkScale)
+            precondition(abs(root.3.x-(half-Float(ActFlow.parkInset))) < 0.02 && stage.motion.car.lid == 0)
+            test.advance(1800)
+            precondition(stage.step == .sit && stage.motion.seated,"坐下以后不该自己动")
+        }
+        // 从没选过带。连着来两轮，浣熊和车都点一次。
+        let first = try Timeline()
+        for hit in [StageHit.actor,.car] {
+            let wait = count(first)
+            precondition(abs(wait-Stage.patience) < 0.05,"等了 \(wait) 秒")
+            try rested(first)
+            precondition(first.stage.loaded == nil && !first.stage.playing && first.plays.isEmpty)
+            first.stage.tap(hit)
+            try first.reach(.browse)
+            precondition(first.stage.positions == StageTape.open && first.stage.motion.car.root.columns.0.x == 1)
+        }
+        first.stage.select(2); try first.reach(.wait)
+        precondition(first.plays == ["pl-2"])
+
+        // 每种操作都从头数。按住不放时不数。
+        let busy = try Timeline(), stage = busy.stage
+        let actions: [(String,() -> Void)] = [
+            ("鼠标",{ stage.touch() }), ("点浣熊",{ stage.tap(.actor) }), ("按键",{ _ = stage.key(0) }),
+            ("切新春",{ stage.setFestival(true) }), ("拖动",{ stage.hold(true); busy.advance(1200); stage.hold(false) })
+        ]
+        for (name,act) in actions {
+            busy.advance(870)
+            precondition(stage.step == .browse)
+            act()
+            busy.advance(870)
+            precondition(stage.step == .browse,"\(name) 没有重新数秒")
+            stage.touch()
+        }
+        busy.advance(870); stage.turn(1); try busy.reach(.browse)
+        precondition(abs(count(busy)-Stage.patience) < 0.05 && stage.page == 1)
+        // 正往回收时又叫它，照样摊开。收到一半收起，也能走完。
+        stage.summon(); try busy.reach(.reopen); try busy.reach(.browse)
+        precondition(abs(count(busy)-Stage.patience) < 0.05)
+        try busy.reach(.park); busy.advance(20)
+        stage.dismiss(); try busy.reach(.idle)
+
+        // 放着歌回来换带，没选就坐回去接着听。暂停着的也坐回去，继续播放时不重新上车。
+        for paused in [false,true] {
+            let test = try Timeline(), stage = test.stage
+            stage.select(0); try test.reach(.wait)
+            stage.nowPlaying(NowPlaying(playing:true,title:"测试",artist:""))
+            try test.reach(.sit)
+            stage.summon(); try test.reach(.browse)
+            if paused { stage.nowPlaying(NowPlaying(playing:false,title:"测试",artist:"")) }
+            precondition(abs(count(test)-Stage.patience) < 0.05)
+            try rested(test)
+            precondition(stage.playing != paused && stage.loaded?.id == "pl-0" && test.plays.count == 1)
+            stage.nowPlaying(NowPlaying(playing:true,title:"测试",artist:""))
+            test.advance(2)
+            precondition(stage.step == .sit && stage.motion.seated)
+            stage.dismiss(); try test.reach(.idle)
+        }
+
+        // 站着放烟花时不数，演完从头数。
+        let party = try Timeline()
+        party.stage.setFestival(true,switched:true)
+        party.advance(60)
+        precondition(party.stage.fireworkActive)
+        for _ in 0..<3600 where party.stage.fireworkActive { party.advance(1); precondition(party.stage.step == .browse) }
+        precondition(abs(count(party)-Stage.patience) < 0.05)
+
+        // 资料库还没读完时不数。读完再从头数。
+        let slow = Stage(root:URL(fileURLWithPath:"."),musicPID:{ nil })
+        slow.begin(Motion(seed:9),half:22)
+        for _ in 0..<3000 { slow.advance(1/60) }
+        precondition(slow.step == .browse)
+        slow.setLibrary(Timeline.tapes(0..<6))
+        var left = 0
+        while slow.step != .pack && left < 3600 { slow.advance(1/60); left += 1 }
+        precondition(abs(Double(left)/60-Stage.patience) < 1.5,"读完库后等了 \(Double(left)/60) 秒")
+        // 坐着没放歌时退出。
+        for _ in 0..<900 where slow.step != .sit { slow.advance(1/60) }
+        var replies = 0
+        slow.quit { replies += 1 }
+        for _ in 0..<900 where slow.step != .idle { slow.advance(1/60) }
+        precondition(replies == 1)
+        print("没人选带通过，满十五秒收好坐下、再点再摊开、五种操作重新数秒、放歌和暂停时坐回去、放烟花和读库时不数")
+    }
+
     static func main() throws {
         checkShake()
         try checkDizzy()
@@ -454,6 +549,7 @@ struct IntegratedChecks {
         checkFocus()
         try checkBubble()
         try checkQueuedReturn()
+        try checkIdle()
         try checkMusicClosed()
         try checkCoverDelivery()
         checkClearance()

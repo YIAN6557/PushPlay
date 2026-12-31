@@ -16,6 +16,10 @@ final class Stage {
     private(set) var finished: (() -> Void)?
     private(set) var age = 0.0
     private var speed = 1.0, greetingUntil = 0.0
+    // 磁带摊开后满这么多秒没人理，就收好坐回角落。
+    static let patience = 15.0
+    private(set) var idle = 0.0
+    private var resting = false
     private(set) var pendingHide = false, pendingOpen = false, pendingEnd = false
     private var items = [TapeItem](), received = false
     private struct Update {
@@ -113,7 +117,7 @@ extension Stage: StageControl {}
     func begin(_ actor: Motion, half: Float, layout: StageLayout? = nil) {
         motion = actor
         actor.halfWidth = half
-        pendingHide = false; pendingOpen = false
+        pendingHide = false; pendingOpen = false; resting = false
         time = 0; coolUntil = 0; resetShake(); greetingUntil = 0; lastMinute = -1
         positions = StageTape.closed; deck = StageTape.inserted; drawer = 0; flap = 0
         buttonTime = [-1,-1,-1]
@@ -204,7 +208,10 @@ extension Stage: StageControl {}
         } else { incoming = prepared }
     }
 
+    // 用户碰了车、浣熊或磁带，重新数秒。
+    func touch() { idle = 0 }
     func hold(_ down: Bool) {
+        touch()
         holding = down
         if down { resetShake() }
     }
@@ -333,6 +340,7 @@ extension Stage: StageControl {}
     func setFestival(_ on: Bool, switched: Bool) {
         guard festival != on else { return }
         festival = on
+        touch()
         greetingUntil = 0
         if on && mode == .select { greet() }
         else if mode == .inserting { festivalCue = .park }
@@ -350,6 +358,7 @@ extension Stage: StageControl {}
         motion?.cue(.hover(valid))
     }
     func tap(_ hit: StageHit) {
+        touch()
         resetShake()
         if case .button(let i) = hit { press(i); return }
         if hit == .notice { onEvent?(.fix(note?.action)); return }
@@ -375,6 +384,7 @@ extension Stage: StageControl {}
         }
     }
     func key(_ code: UInt16, repeat held: Bool = false) -> Bool {
+        touch()
         switch code {
         case 53: dismiss()
         case 123,124: turn(code == 124 ? 1 : -1)
@@ -389,6 +399,7 @@ extension Stage: StageControl {}
         onEvent?([StageEvent.previous,.playPause,.next][i])
     }
     func turn(_ delta: Int) {
+        touch()
         guard choosing, pages > 1, !pendingHide else { return }
         selection = nil
         queued = (queued+delta%pages)%pages
@@ -460,6 +471,7 @@ extension Stage: StageControl {}
     }
     private func browse() {
         mode = .select; lastSlot = -1
+        touch()
         lifted = [Float](repeating:0,count:6)
         positions = StageTape.open
         if pendingEnd { start(.eject); return }
@@ -472,7 +484,16 @@ extension Stage: StageControl {}
     }
     private func park() {
         mode = .parking; festivalCue = .park
-        start(.park,.park)
+        start(.park,resting ? .rest : .park)
+        resting = false
+    }
+    // 按着、开着菜单、正在演或还在读资料库，都不算没人理。
+    private func waitForChoice(_ dt: Double) {
+        guard !holding, selection == nil, !fireworkActive, received || message != nil else { touch(); return }
+        idle += dt
+        guard idle >= Self.patience else { return }
+        resting = true
+        pack()
     }
     private func reopen() {
         if motion.fireworkTime != nil {
@@ -593,6 +614,7 @@ extension Stage: StageControl {}
             }
             if selection != nil && motion.fireworkTime == nil { speed = 1; confirmSelection() }
             if step == .browse { exchangeIfReady() }
+            if step == .browse { waitForChoice(dt) }
         case .exchange: exchange(t)
         case .fold, .pack:
             let duration: Float = 0.58

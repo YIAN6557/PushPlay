@@ -12,7 +12,7 @@ PushPlay is a Mac desktop toy with a little raccoon and a cart of tapes to keep 
 
 Requires Apple silicon, macOS 15 or later, and the Music app. Tested only on an M5 Max Mac running macOS 27.3.
 
-1. Download `PushPlay-1.0.1.zip` from Releases, unzip it, and move `PushPlay.app` to Applications.
+1. Download `PushPlay-1.0.2.zip` from Releases, unzip it, and move `PushPlay.app` to Applications.
 2. Open PushPlay. It has an ad hoc signature and hasn’t been notarized by Apple. If macOS blocks it, confirm you downloaded it from this project, then choose **System Settings → Privacy & Security → Open Anyway** for PushPlay.
 
 ## Pick a tape
@@ -24,6 +24,7 @@ First, open Music and allow PushPlay to control it. Each tape plays a playlist o
 | Bring up the tapes | Press **⌃⌥P** (Control–Option–P) or click the cassette in the menu bar. |
 | Browse and play | Scroll or press **← / →** to flip pages. Click a tape to play it. **Return** plays the highlighted tape or the first available one. |
 | Control playback | From left to right, the buttons are previous track, play/pause and next track. While listening, click the cart or raccoon to pick another tape. |
+| Leave it alone | After 15 seconds with no input, the raccoon puts the tapes away, parks the cart and hops on without starting any music. Click the cart or raccoon to lay the tapes out again. If a tape was already playing, it keeps playing. |
 | Move the cart | Once it stops, drag the cart or raccoon. PushPlay remembers the position. |
 | Tease the raccoon | While it sits listening, it watches your pointer. Shake the pointer quickly across its face for about two seconds, or circle it three times, and it gets dizzy. |
 | Set off fireworks | Turn on **Lunar New Year** from the menu. If the cart is hidden, the show waits until the raccoon next sits down to listen. |
