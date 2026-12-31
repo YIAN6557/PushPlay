@@ -5,6 +5,114 @@ import simd
 // 合并后用实际动作和舞台跑时间线。只调 begin，不创建窗口和 Metal 设备。
 @main @MainActor
 struct IntegratedChecks {
+    // 用实际镜头投影鼠标，再读合成完的头轴和眼球方向。各方向取同一帧。
+    static func checkCursor(_ sit: Bool) throws {
+        typealias Point = SIMD2<Float>
+        let layout = StageLayout(NSRect(x:0,y:0,width:1440,height:900),2)
+        let profile = ActorProfile.raccoon
+        let center = sit ? Four(profile.seat.x,profile.sightHeight.y,profile.seat.z,1) : Four(ActRig.x,profile.sightHeight.x,0,1)
+        let dt = sit ? 1.0/30 : 1.0/60
+        func actor() -> Motion {
+            let m = Motion(seed:4387)
+            layout.place(m)
+            m.cue(sit ? .park : .browse)
+            for _ in 0..<360 {
+                m.update(dt,PerformanceInput(lens:layout.lens,playing:sit))
+                if m.settled { break }
+            }
+            precondition(m.settled && (m.joints["hip"]!.columns.3.y > 1.75) == sit)
+            return m
+        }
+        let m = actor()
+        let view = View(576,392,unit:40,x:center.x,y:center.y,eye:layout.lens.eye(m.car.root),close:false)
+        func aim(_ point: Four) throws -> Point {
+            guard let p = view.cursor(view.project(point),motion:m) else { throw Failure("漏看鼠标位置 \(point)") }
+            return p
+        }
+        for point in [Four(-1.74,0.429,0.63,1),Four(1.668,0.429,0.63,1),Four(-0.974,0.433,0.827,1),
+                      Four(0.13,1.03,0.69,1),Four(2.64,1,0.45,1),Four(center.x,0,0,1),
+                      m.joints["foot_L"]!.columns.3,m.joints["foot_R"]!.columns.3] {
+            _ = try aim(point)
+        }
+        precondition(view.cursor(view.project(center+Four(8,0,0,0)),motion:m) == nil)
+        func angles(_ a: Motion) -> Four {
+            let head = a.joints["head"]!.columns.0
+            let eye = simd_normalize(a.eyes[0].sight+a.eyes[1].sight)
+            return Four(-atan2(head.z,head.x),asin(head.y),-atan2(eye.z,eye.x),asin(eye.y))
+        }
+        func hold(_ a: Motion, _ p: Point?, _ seconds: Double) {
+            let input = PerformanceInput(lens:layout.lens,pointer:p,playing:sit)
+            for _ in 0..<Int((seconds/dt).rounded()) { a.update(dt,input) }
+        }
+        hold(m,try aim(center),0.8)
+        let neutral = angles(m)
+        var up: Float = 0, down: Float = 0
+        for i in 0..<8 {
+            let t = Float(i) * .pi/4, x = cos(t), y = sin(t)
+            let a = actor()
+            hold(a,try aim(center+Four(1.8*x,1.8*y,0,0)),0.8)
+            let d = angles(a)-neutral
+            if abs(x) > 0.5 { precondition(d.x*x > 0.12 && d.z*x > 0.028,"鼠标水平偏转有误 \(i) \(d)") }
+            if abs(y) > 0.5 { precondition(d.y*y > 0.09 && d.w*y > 0.025,"鼠标俯仰有误 \(i) \(d)") }
+            if i == 2 { up = d.y }
+            if i == 6 {
+                down = -d.y
+                for j in 0...1 { precondition(a.eyes[j].aperture.y < m.eyes[j].aperture.y) }
+            }
+        }
+        precondition(min(up,down) > 0.2 && abs(up-down) < 0.08)
+
+        let start = try aim(center-Four(0,1.8,0,0))
+        hold(m,start,0.65)
+        let frames = Int(6/dt)
+        var previous = angles(m), peak = Four.zero
+        for frame in 1...frames {
+            let t = Float(frame) * (4 * .pi/Float(frames))
+            let point = try aim(center+Four(1.8*sin(t),-1.8*cos(t),0,0))
+            hold(m,point,dt)
+            let next = angles(m)
+            peak = simd_max(peak,abs(next-previous))
+            previous = next
+        }
+        precondition(peak.max() < Float(dt)*3.5,"绕圈有跳变 \(peak)")
+        hold(m,start,0.5)
+        let stopped = angles(m)
+        hold(m,start,0.25)
+        precondition(abs(angles(m)-stopped).max() < 0.036)
+        hold(m,nil,0.7)
+        precondition(angles(m).y > stopped.y+0.12)
+        if sit {
+            // 暂停后的后仰不能抵消低头。低电量下按每秒二十帧采样。
+            m.cue(.pause)
+            for _ in 0..<30 { m.update(0.05,PerformanceInput(lens:layout.lens,pointer:start)) }
+            precondition(angles(m).y < 0 && angles(m).w < 0)
+        }
+        let scale: Float = 180 / .pi
+        print(sit ? "坐姿" : "站姿","八向通过，上下角度",up*scale,down*scale,"两圈最大单帧角差",peak*scale)
+    }
+
+    // 正在看磁带、装带或回应点击时，即使鼠标在脚边也不抢视线。
+    static func checkFocus() {
+        let a = Motion(seed:318), b = Motion(seed:318)
+        func compare(_ cue: Cue, _ frames: Int) {
+            a.cue(cue); b.cue(cue)
+            for _ in 0..<frames {
+                a.update(1/60,PerformanceInput())
+                b.update(1/60,PerformanceInput(pointer:SIMD2(ActRig.x,0.1)))
+                precondition(a.joints["head"] == b.joints["head"] && a.weights == b.weights)
+                for i in 0...1 {
+                    precondition(a.eyes[i].sight == b.eyes[i].sight && a.eyes[i].aperture == b.eyes[i].aperture)
+                }
+            }
+        }
+        a.cue(.browse); b.cue(.browse)
+        for slot in 0..<6 { compare(.hover(slot),60) }
+        compare(.hover(nil),0)
+        compare(.touched,48)
+        compare(.choose(3),170)
+        print("六盘悬停、触碰回应和装带时，头、表情、双眼逐帧一致")
+    }
+
     // 盒子取舞台命中区的尺寸。两盘只绕 z 转，投影到各自局部轴即可查是否相交。
     static func checkClearance() {
         func radius(_ m: Matrix, _ axis: Four) -> Float {
@@ -212,6 +320,29 @@ struct IntegratedChecks {
         precondition(test.plays.count == 1 && test.actions.isEmpty && stage.step == .browse)
     }
 
+    // 提示要贴近帽顶或磁带，不出窗口，也不压到浣熊。屏幕四角各放一次。
+    static func checkBubble() throws {
+        let size = NSSize(width:180,height:32), screen = NSRect(x:0,y:0,width:1440,height:900)
+        for place in [nil,CGPoint(x:0.1,y:0.1),CGPoint(x:0.9,y:0.95),CGPoint(x:0.05,y:0.95),CGPoint(x:0.5,y:0.5)] {
+            let test = try Timeline(), stage = test.stage, layout = StageLayout(screen,2,position:place)
+            layout.place(stage.motion)
+            stage.notice(Notice(text:"测试",button:"换一盘",action:"choose"))
+            func check(_ step: Stage.Step) {
+                let rect = layout.frame(stage), box = layout.bubble(stage,in:rect,size:size)
+                precondition(NSRect(origin:.zero,size:rect.size).contains(box),"提示出了窗口 \(step)")
+                let ground = layout.origin(layout.root(stage)).y-rect.minY
+                let unit = layout.ppu*CGFloat(layout.root(stage).columns.0.x)
+                let hat = ground+(CGFloat(stage.motion.joints["head"]!.columns.3.y)+0.9)*unit
+                let gap = box.minY > ground ? box.minY-hat : ground-box.maxY
+                print("提示 \(step)  离\(box.minY > ground ? "帽顶" : "地面") \(Int(gap)) 点")
+                if step != .browse { precondition(gap > 0 && gap < 34,"提示离得不对 \(step) \(gap)") }
+            }
+            check(.browse)
+            stage.select(0)
+            for step in [Stage.Step.wait,.park,.sit] { try test.reach(step); check(step) }
+        }
+    }
+
     static func checkMusicClosed() throws {
         for swap in [false,true] {
             let test = try Timeline(), stage = test.stage
@@ -314,6 +445,14 @@ struct IntegratedChecks {
     }
 
     static func main() throws {
+        checkShake()
+        try checkDizzy()
+        checkDizzyLayout()
+        checkFirework()
+        try checkCursor(false)
+        try checkCursor(true)
+        checkFocus()
+        try checkBubble()
         try checkQueuedReturn()
         try checkMusicClosed()
         try checkCoverDelivery()

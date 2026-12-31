@@ -40,7 +40,7 @@ final class StubStage: StageControl {
     func ended() { ends += 1; state = nil; if mode != .hidden { mode = .select; onEvent?(.selecting(true)) } }
     func notice(_ notice: Notice?) { message = notice }
     func receive(_ pulse: Pulse) { self.pulse = pulse }
-    func setFestival(_ on: Bool) { festival = on }
+    func setFestival(_ on: Bool, switched: Bool) { festival = on }
     func setLowPower(_ on: Bool) { lowPower = on }
 }
 

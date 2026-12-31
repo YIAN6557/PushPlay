@@ -12,7 +12,7 @@ struct Object {
 
 struct Piece {
     enum Move {
-        case still, body, fan, reel, cone(Int), joint(String), foot(String), wheel, cover, door, tray(Float)
+        case still, body, fan, reel, cone(Int), joint(String), foot(String), star(Int), wheel, cover, door, tray(Float)
         case button(Int,Int), wire(Float), chain(Int), arm(Float,Float,Float), cassette(Int,TapePart)
     }
     enum TapePart { case plain, label, spine, roll, skin, resin, shade }
@@ -118,6 +118,11 @@ final class Scene {
         }
         if let festival { pieces += festival.pieces }
         pieces.sort { $0.order < $1.order }
+        var star = try StageStars.piece(library)
+        for i in 0..<StageStars.count {
+            star.motion = .star(i)
+            pieces.append(star)
+        }
         visible = Array(repeating:true,count:pieces.count)
         shadows = visible
     }
@@ -281,8 +286,9 @@ final class Scene {
             }
         }
         let profile = motion.profile, shadow = profile.trunkShadow
-        for key in [profile.root,"foot_L","foot_R"] {
+        for key in [profile.root,"foot_L","foot_R","hip"] {
             if key == profile.root { plane(0,0,0,shadow.x,shadow.y,0.18) }
+            else if key == "hip" { plane(0,0,0,1.44,1.12,0.76) }
             else { plane(0,0,0,1.08,0.75,0.49) }
             pieces[pieces.count-1].motion = .foot(key)
         }
@@ -399,6 +405,7 @@ final class Scene {
         for i in 0..<6 { try label(stage.available(i) ? stage.shelf[i] : nil,i) }
         try label(stage.loaded,6)
         let base = data.contents(), joints = motion.joints, weights = motion.weights
+        let stars = StageStars(motion)
         let bones = base.assumingMemoryBound(to:Matrix.self)
         for (i,(key,bind)) in skeleton.enumerated() { bones[i] = (joints[key] ?? identity)*bind }
         let wrist = pose.claw.columns.3, travel = ActTransfer.travel*stage.drawer
@@ -439,8 +446,18 @@ final class Scene {
             case .joint(let name):
                 guard let m = joints[name] else { continue }
                 o.model = m
+            case .star(let j):
+                guard let m = stars?.pose(j) else { continue }
+                o.model = m
             case .foot(let name):
                 guard let p = joints[name]?.columns.3 else { continue }
+                // 跌坐时用髋部落点压一层短影，弹起、撑地时随高度减淡。
+                if name == "hip" {
+                    guard motion.dizzyTime != nil, p.y < 0.68 else { continue }
+                    o.material.base.w *= actRamp(0.68,0.32,p.y)
+                    o.model.columns.3 = Four(p.x,0.001,p.z,1)
+                    break
+                }
                 let trunk = name == motion.profile.root, shadow = motion.profile.trunkShadow
                 let alpha = trunk ? 2-(joints["hip"]?.columns.3.y ?? 2) : 1.33-2.5*p.y
                 if alpha <= 0 { continue }

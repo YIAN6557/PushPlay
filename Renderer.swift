@@ -41,11 +41,36 @@ struct Program {
             throw Failure("未找到支持 ASTC 的 Apple 芯片和 Metal 设备")
         }
         self.device = device
-        let files = ["Geometry","Light","Raccoon","Car","Surface"]
+        let shader = try Self.library(directory,device)
+        states = try Self.pipelines(device,shader)
+        let mask = MTLRenderPipelineDescriptor()
+        mask.vertexFunction = shader.makeFunction(name:"outlineVertex")
+        mask.fragmentFunction = shader.makeFunction(name:"outline")
+        mask.colorAttachments[0].pixelFormat = .r8Uint
+        outline = try device.makeRenderPipelineState(descriptor:mask)
+        mask.fragmentFunction = shader.makeFunction(name:"shrink")
+        mask.colorAttachments[0].pixelFormat = .bgra8Unorm
+        shrink = try device.makeRenderPipelineState(descriptor:mask)
+        depthStates = try [false,true].map { write in
+            let d = MTLDepthStencilDescriptor()
+            d.depthCompareFunction = .lessEqual
+            d.isDepthWriteEnabled = write
+            guard let state = device.makeDepthStencilState(descriptor:d) else { throw Failure("深度状态创建失败") }
+            return state
+        }
+    }
+
+    static func library(_ directory: URL, _ device: MTLDevice, fireworks: Bool = false) throws -> MTLLibrary {
+        var files = ["Geometry","Light","Raccoon","Car","Surface"]
+        if fireworks { files += ["FireworkProps","Firework"] }
         let source = try files.map { try String(contentsOf:directory.appendingPathComponent($0+".metal"),encoding:.utf8) }.joined(separator:"\n")
-        let shader = try device.makeLibrary(source:source,options:nil)
+        let prefix = fireworks ? "#define FIREWORK 1\n" : ""
+        return try device.makeLibrary(source:prefix+source,options:nil)
+    }
+
+    static func pipelines(_ device: MTLDevice, _ shader: MTLLibrary) throws -> [MTLRenderPipelineState] {
         // 一条深度管线，颜色分别为实心、普通透明和加色灯晕。
-        states = try (0...3).map { mode in
+        try (0...3).map { mode in
             let d = MTLRenderPipelineDescriptor()
             d.depthAttachmentPixelFormat = .depth32Float
             d.vertexFunction = shader.makeFunction(name:mode == 0 ? "cast" : "pose")
@@ -61,21 +86,6 @@ struct Program {
                 a.destinationAlphaBlendFactor = .oneMinusSourceAlpha
             }
             return try device.makeRenderPipelineState(descriptor:d)
-        }
-        let mask = MTLRenderPipelineDescriptor()
-        mask.vertexFunction = shader.makeFunction(name:"outlineVertex")
-        mask.fragmentFunction = shader.makeFunction(name:"outline")
-        mask.colorAttachments[0].pixelFormat = .r8Uint
-        outline = try device.makeRenderPipelineState(descriptor:mask)
-        mask.fragmentFunction = shader.makeFunction(name:"shrink")
-        mask.colorAttachments[0].pixelFormat = .bgra8Unorm
-        shrink = try device.makeRenderPipelineState(descriptor:mask)
-        depthStates = try [false,true].map { write in
-            let d = MTLDepthStencilDescriptor()
-            d.depthCompareFunction = .lessEqual
-            d.isDepthWriteEnabled = write
-            guard let state = device.makeDepthStencilState(descriptor:d) else { throw Failure("深度状态创建失败") }
-            return state
         }
     }
 }
@@ -93,13 +103,23 @@ final class Renderer {
         var first = true, last = false
     }
     private var batches = [Batch]()
+    private var stars = Batch(pass:3,first:false,last:true)
     private static let groupSize = 4
     private let ring: [MTLBuffer]
     private var pending = [[MTLCommandBuffer]](repeating:[],count:3)
     private var index = 0
+    #if FIREWORK_CHECK
+    var submittedFrame: [MTLCommandBuffer] { pending[(index+2)%3] }
+    #endif
     private(set) var frames = 0
+    var fireworkPass: FireworkPass?
+    let fine: Bool
+    var firework: Firework.Sample? {
+        didSet { if firework == nil { fireworkPass = nil } }
+    }
 
-    init(_ stage: Stage, view: View, program: Program, compact: Bool = false, car: Car? = nil, reuse: Scene? = nil) throws {
+    init(_ stage: Stage, view: View, program: Program, compact: Bool = false, car: Car? = nil, reuse: Scene? = nil,
+         fine keep: Bool? = nil) throws {
         self.compact = compact
         festive = stage.festival
         let directory = stage.root
@@ -115,7 +135,9 @@ final class Renderer {
         states = program.states
         depthStates = program.depthStates
         // 点阵屏灯距约 0.02 单位。小于一个像素时，给小画布加倍采样。
-        let fine = unit < 52 && view.width*view.height <= 340000
+        // 放烟花时画布临时变大，沿用原来的选择，车屏的观感不跟着变。
+        let fine = keep ?? (unit < 52 && view.width*view.height <= 340000)
+        self.fine = fine
         let w = view.width*(fine ? 2 : 1), h = view.height*(fine ? 2 : 1)
         func texture(_ samples: Int, _ format: MTLPixelFormat, size: (Int,Int)? = nil) throws -> MTLTexture {
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:format,width:size?.0 ?? w,height:size?.1 ?? h,mipmapped:false)
@@ -165,6 +187,10 @@ final class Renderer {
             let limit = view.close ? Int.max : pass == 0 ? 960000 : 480000
             var space = limit
             for (i,item) in scene.pieces.enumerated() {
+                if case .star = item.motion {
+                    if pass == 3 { stars.slices.append((i,0,item.geometry.indexCount)) }
+                    continue
+                }
                 if pass == 0 ? !item.casts : (pass == 1 ? item.order>=9 : pass == 2 ? item.order != 9 : item.order < 10) { continue }
                 var first = 0
                 while first < item.geometry.indexCount {
@@ -228,6 +254,10 @@ final class Renderer {
         let slot = index
         if let error = drain(slot) { throw error }
         guard var cmd = queue.makeCommandBuffer() else { throw Failure("无法提交画面") }
+        if let firework {
+            if fireworkPass == nil { fireworkPass = try FireworkPass(device,stage.root) }
+            try fireworkPass?.update(firework,view,slot)
+        }
         let data = ring[slot]
         try scene.update(stage,slot:slot,into:data,camera:Vec(view.camera.x,view.camera.y,view.camera.z))
         let motion = scene.motion
@@ -241,10 +271,12 @@ final class Renderer {
                       stage:Four(motion.car.root.columns.0.x,Float(shadow.width),Float(shadow.height),Float(view.width)))
         // 编码中断时，已经提交的部分仍排在旧帧之后。
         index = (slot+1)%3
+        let orbit = motion.dizzyTime != nil && stars.slices.contains { scene.draws($0.piece,shadow:false) }
+        let sparks = firework != nil && fireworkPass != nil
         // 两层玻璃各读一次上层合成结果。中间保留四个样本，最后才交给窗口。
         for (number,batch) in batches.enumerated() {
-            let encoder = try begin(batch,cmd,slot,image,&f)
-            encode(batch,encoder,data)
+            let encoder = try begin(batch,cmd,slot,image,&f,retain:orbit || sparks)
+            encode(batch,encoder,data,slot)
             // 限制同时在途的几何量，避免驱动为整帧额外保留数百 MB。
             if (number+1)%Self.groupSize == 0 && number+1 < batches.count {
                 cmd.commit()
@@ -255,6 +287,16 @@ final class Renderer {
         }
         if let high { try filter(cmd,shrink,high,target) }
         try filter(cmd,outline,target,masks[slot])
+        // 星星和火花在点击掩码完成后才画，透明处、星星和火花底下仍按原画面命中。
+        if orbit || sparks {
+            let e = try begin(stars,cmd,slot,image,&f)
+            if sparks {
+                e.setDepthStencilState(depthStates[0])
+                fireworkPass?.draw(e,slot)
+            }
+            if orbit { encode(stars,e,data,slot) } else { e.endEncoding() }
+            if let high { try filter(cmd,shrink,high,target) }
+        }
         if let drawable, !sync { cmd.present(drawable) }
         cmd.commit()
         pending[slot].append(cmd)
@@ -267,27 +309,34 @@ final class Renderer {
     }
 
     private func begin(_ batch: Batch, _ cmd: MTLCommandBuffer, _ slot: Int, _ image: MTLTexture,
-                       _ f: inout Frame) throws -> MTLRenderCommandEncoder {
+                       _ f: inout Frame, retain: Bool = false) throws -> MTLRenderCommandEncoder {
         let data = ring[slot]
         let pass = batch.pass, cast = pass == 0
         let d = MTLRenderPassDescriptor()
         d.depthAttachment.texture = cast ? shadow : depth
         d.depthAttachment.loadAction = batch.first && pass < 2 ? .clear : .load
-        d.depthAttachment.storeAction = pass == 3 ? .dontCare : .store
+        d.depthAttachment.storeAction = pass == 3 && !retain && batch.last ? .dontCare : .store
         d.depthAttachment.clearDepth = 1
         if !cast {
             let a = d.colorAttachments[0]!
             a.texture = color
             if batch.last { a.resolveTexture = pass == 2 ? behind : image }
             a.loadAction = batch.first && pass == 1 ? .clear : .load
-            a.storeAction = !batch.last ? .store : pass == 3 ? .multisampleResolve : .storeAndMultisampleResolve
+            a.storeAction = !batch.last ? .store : pass == 3 && !retain ? .multisampleResolve : .storeAndMultisampleResolve
             a.clearColor = MTLClearColorMake(0,0,0,0)
         }
         guard let e = cmd.makeRenderCommandEncoder(descriptor:d) else { throw Failure("无法建立渲染通道") }
-        e.setVertexBytes(&f,length:MemoryLayout<Frame>.stride,index:3)
+        // 常规画面仍使用原来的常量和着色程序。
+        if !cast, firework != nil, let light = fireworkPass?.light {
+            var lit = (f,Four(light.position,light.intensity),Four(light.color,0))
+            e.setVertexBytes(&lit,length:MemoryLayout.size(ofValue:lit),index:3)
+            e.setFragmentBytes(&lit,length:MemoryLayout.size(ofValue:lit),index:3)
+        } else {
+            e.setVertexBytes(&f,length:MemoryLayout<Frame>.stride,index:3)
+            if !cast { e.setFragmentBytes(&f,length:MemoryLayout<Frame>.stride,index:3) }
+        }
         e.setVertexBuffer(data,offset:0,index:4)
         if !cast {
-            e.setFragmentBytes(&f,length:MemoryLayout<Frame>.stride,index:3)
             e.setFragmentTexture(shadow,index:5)
             e.setFragmentTexture(pass == 3 ? behind : pass == 2 ? image : white,index:6)
             scene.car.bind(encoder:e,slot:slot)
@@ -295,8 +344,9 @@ final class Renderer {
         return e
     }
 
-    private func encode(_ batch: Batch, _ e: MTLRenderCommandEncoder, _ data: MTLBuffer) {
+    private func encode(_ batch: Batch, _ e: MTLRenderCommandEncoder, _ data: MTLBuffer, _ slot: Int) {
         let cast = batch.pass == 0, motion = scene.motion
+        let states = cast || firework == nil ? self.states : (fireworkPass?.states ?? self.states)
         var lastMode = -1, lastDepth = -1, buffer: MTLBuffer?, lastMaterial: [MTLTexture] = []
         var carEnv: Bool?, mirror: Bool?, double: Bool?
         var vertex = -1, morph = -1
@@ -351,6 +401,13 @@ final class Renderer {
             }
             e.drawIndexedPrimitives(type:.triangle,indexCount:n,indexType:g.indexSize == 2 ? .uint16 : .uint32,
                                     indexBuffer:item.buffer,indexBufferOffset:g.indexOffset+start*g.indexSize)
+        }
+        if batch.last, let firework, let pass = fireworkPass {
+            if batch.pass == 1 {
+                e.setDepthStencilState(depthStates[1])
+                e.setFragmentTexture(scene.metal,index:4)
+                pass.drawProps(e,firework)
+            }
         }
         e.endEncoding()
     }

@@ -72,6 +72,31 @@ final class Motion: Performer {
     var grin: Four { player.face.grin }
     var action: String { player.action }
     var posture: String { player.posture }
+    var dizzyTime: Float? { flow.dizzy.time }
+    var dizzyRelease: Float { flow.dizzy.release }
+    var watchingCursor: Bool { player.face.kind == "cursor" }
+    var seated: Bool { flow.part == .park && flow.ride == ActRig.land }
+    var seatedTime: Float { flow.seated }
+    var shakeLevel: Float {
+        get { flow.dizzy.level }
+        set { flow.dizzy.level = newValue }
+    }
+    func startDizzy() {
+        guard seated, dizzyTime == nil else { return }
+        flow.dizzy.begin()
+    }
+    func interruptDizzy() { flow.dizzy.interrupt() }
+    var fireworkTime: Float? { flow.firework.time }
+    var fireworkPlan: ActFirework.Plan { flow.firework.plan }
+    var fireworkLeaving: Bool { flow.firework.leaving != nil }
+    var props: ActProps? { player.props }
+    var standing: Bool { flow.part == .browse && flow.settled && flow.ride == 0 }
+    func startFirework(_ plan: ActFirework.Plan) {
+        guard fireworkTime == nil, dizzyTime == nil, plan.seat ? seated : standing else { return }
+        flow.dizzy.level = 0
+        flow.firework.begin(plan)
+    }
+    func interruptFirework() { flow.firework.interrupt() }
 
     init(profile: ActorProfile = .raccoon, seed: UInt64 = .random(in: .min ... .max)) {
         flow = ActFlow(profile:profile)

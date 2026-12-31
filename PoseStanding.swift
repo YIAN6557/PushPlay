@@ -21,7 +21,7 @@ struct ActStanding {
 
     mutating func step(_ dt: Float, _ f: ActFlow, _ night: Bool) {
         var target = Four.zero
-        if f.part == .browse && f.settled {
+        if f.part == .browse && f.settled && f.firework.time == nil {
             idle += dt
             if idle >= span {
                 if span == 0 { last = 0 }
@@ -96,7 +96,8 @@ struct ActStanding {
     }
 
     func hand(_ i: Int, _ f: ActFlow, _ hip: Vec, _ head: Matrix, _ local: Matrix,
-              _ profile: ActorProfile, _ hold: Float, _ goal: inout Vec, _ pole: inout Vec, _ q: inout Quat) -> (Four,Float) {
+              _ profile: ActorProfile, _ hold: Float, _ down: Float,
+              _ goal: inout Vec, _ pole: inout Vec, _ q: inout Quat) -> (Four,Float) {
         let back = f.trip > 2.75 && free > 0
         let approach: Float = back ? actRamp(0.105,0.20,free) : 1
         let k = hold*(1-free*approach), side: Float = i == 0 ? 1 : -1
@@ -120,18 +121,22 @@ struct ActStanding {
             spread = min(1,lift)
             release = spread
             if scratch+yawn > 0.00001 {
-                var ear = actPoint(head,profile.scratch+Vec(0,0.068*sin(19*idle),0))
+                // 低头时把手腕让到面颊外，指尖仍跟着耳朵和嘴走。
+                var ear = actPoint(head,profile.scratch+Vec(0.064*down,0.068*sin(19*idle),0.138*down))
                 ear.z = max(0.41,ear.z)
                 reach(ear,scratch*k,actRot(-0.62,0.49,1.69),0.075)
-                reach(actPoint(head,profile.yawn),yawn*k,actRot(-0.5,0.38,1.23),0.056)
-                goal.z += 0.355*actArc((scratch+yawn)*k)
+                reach(actPoint(head,profile.yawn+Vec(0.183,-0.065,0.033)*down),yawn*k,actRot(-0.5,0.38,1.23),0.056)
+                let around = actArc((scratch+yawn)*k)
+                goal.z += (0.355+0.21*down)*around
+                goal.y -= 0.12*down*around
                 pole = actMix(pole,Vec(-0.72,-0.32,0.91),actRamp(0,0.28,(scratch+yawn)*k))
             }
             let beckon = max(hurry,bye,click)*k
             if beckon > 0 {
                 let flick = hurryBeat*(1-bye)+wave*bye*0.81
-                reach(hip+Vec(0.376+0.136*flick,0.82+0.145*bye+0.063*flick,0.846),beckon,
+                reach(hip+Vec(0.376+0.136*flick,0.82+0.145*bye+0.063*flick,0.846+0.25*down*hurry),beckon,
                       actRot(-0.42,-0.34+flick*0.36,1.32+flick*0.46),0.084)
+                goal += Vec(0,-0.124,0.29)*(down*actArc(hurry*k))
                 spread = max(spread,beckon)
             }
         }

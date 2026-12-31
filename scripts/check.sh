@@ -45,11 +45,11 @@ function compileTests {
 function checkStage {
     local -a sources opts
     sources=(App*.swift Music*.swift Menu.swift Strings.swift Audio.swift Spectrum.swift Contract.swift
-             {Act*,Pose*,Motion}.swift {Stage*,Car,Scene,Window,Renderer,Model,Festival,Label}.swift)
+             {Act*,Pose*,Motion}.swift {Stage*,Car,Scene,Window,Renderer,Model,Festival,Label,Firework*}.swift)
     opts=(-swift-version 5 -target "$(uname -m)-apple-macosx15.0" -module-cache-path "$work/stage-cache")
     mkdir "$work/stage"
     xcrun swiftc "${opts[@]}" -typecheck -whole-module-optimization main.swift "${sources[@]}"
-    xcrun swiftc "${opts[@]}" -j 5 -D T3_STUB Tests/Stub_Stage.swift Tests/Stub_StageChecks.swift \
+    xcrun swiftc "${opts[@]}" -j 5 -D T3_STUB Tests/Stub_Stage.swift Tests/Stub_StageChecks.swift Tests/Stub_ShakeChecks.swift Tests/Stub_Dizzy*Checks.swift Tests/Stub_FireworkChecks.swift \
         "${sources[@]}" -o "$work/stage/PushPlayT3"
     "$work/stage/PushPlayT3"
 }
@@ -91,11 +91,15 @@ function finishGroups {
 }
 if [[ $mode == stage ]]; then
     launchGroup stage checkStage
+    launchGroup geometry /bin/zsh Tests/晃晕几何/测量.sh
+    launchGroup sparks /bin/zsh Tests/放烟花几何/测量.sh
     finishGroups
     exit 0
 fi
 if [[ $mode != packages ]]; then
     launchGroup stage checkStage
+    launchGroup geometry /bin/zsh Tests/晃晕几何/测量.sh
+    launchGroup sparks /bin/zsh Tests/放烟花几何/测量.sh
     launchGroup compile compileTests
     launchGroup scan scripts/build.sh --scan
 fi

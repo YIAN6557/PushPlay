@@ -60,6 +60,12 @@ struct StageLayout {
         var l = left, r = right, h = top, bottom: CGFloat = 0.6
         switch stage.step {
         case .sit:
+            // 从冒星到坐回去始终用同一块画布，胯低过坐垫时不切换窗口。
+            if stage.motion.dizzyTime != nil {
+                let k = CGFloat(ActFlow.parkScale)
+                l = 4.25*k; r = 4.45*k; h = 5.55*k; bottom = 0.79*k
+                break
+            }
             let standing = (stage.motion.joints["hip"]?.columns.3.y ?? 0) < 1.75
             l = (standing ? 6 : 3.32)*CGFloat(ActFlow.parkScale)
             r = 4.45*CGFloat(ActFlow.parkScale)
@@ -69,6 +75,12 @@ struct StageLayout {
             l = 6; r = 4.45; h = 3.85
         default: break
         }
+        if let box = stage.fireworkBox {
+            // 从下车到坐回去用同一块画布，盖住鞭炮和烟花能到的地方。
+            let s = CGFloat(m.columns.0.x)
+            if stage.step == .sit { l = 4.25*s; r = 4.45*s; h = 5.55*s }
+            l = max(l,box.left*s); r = max(r,box.right*s); h = max(h,box.height*s); bottom = max(bottom,0.79*s)
+        }
         let extra: CGFloat = stage.note == nil ? 0 : 80
         let width = min(area.width,max(extra > 0 ? 360 : 0,ceil((l+r)*ppu)+2))
         let height = min(area.height,ceil((h+bottom)*ppu)+2+extra)
@@ -77,6 +89,42 @@ struct StageLayout {
         let y = at.y-bottom*ppu-1-(below ? extra : 0)
         return NSRect(x:max(area.minX,min(area.maxX-width,round(x))),
                       y:max(area.minY,min(area.maxY-height,round(y))),width:width,height:height)
+    }
+    // 提示贴着看得见的东西放。磁带摊开时在磁带上方，收好后跟到帽顶。
+    func bubble(_ stage: Stage, in rect: NSRect, size: NSSize) -> NSRect {
+        let m = root(stage), at = origin(m), unit = ppu*CGFloat(m.columns.0.x), gap: CGFloat = 8
+        let ground = at.y-rect.minY
+        var x = rect.width/2, peak = ground+top*unit+4
+        let dizzy = stage.motion.dizzyTime != nil
+        switch stage.step {
+        case .open, .browse, .exchange, .fold, .deal, .swap, .insert, .eject, .pack: break
+        case .sit where dizzy:
+            // 随头下降，最低让开车顶和新春挂件。用轨道上缘，避免每颗星经过都抖一次。
+            let eye = lens.eye(m)
+            let p = actPoint(stage.motion.joints["head"] ?? identity,Vec(0,0.54,0))
+            let q = p + (p-eye)*(p.z/(eye.z-p.z))
+            var reach: Float = 0.78
+            if let stars = StageStars(stage.motion) {
+                let burst = actPeak(stars.time,2.8,2.9,3.03,3.12)
+                reach += (1.08+0.44*burst)*actPeak(stars.time,0,0.11,3.03,3.12)*stars.release
+                for i in 0..<StageStars.count {
+                    guard let m = stars.pose(i) else { continue }
+                    let a = m.columns.3, r = simd_length(m.columns.0)
+                    reach = max(reach,(a.y+r-eye.y*a.z/eye.z)/(1-a.z/eye.z)-q.y)
+                }
+            }
+            x = at.x-rect.minX+CGFloat(q.x)*unit
+            peak = ground+CGFloat(max(stage.festival ? 3.12 : 2.22,q.y+reach))*unit+gap
+        default:
+            let seated = stage.step == .sit && (stage.motion.joints["hip"]?.columns.3.y ?? 0) >= 1.75
+            if !seated { x = at.x-rect.minX-0.45*unit }
+            let sight = stage.motion.profile.sightHeight
+            peak = ground+(CGFloat(seated ? sight.y : sight.x)+0.95)*unit+gap
+        }
+        let below = ground > 0.6*ppu+4
+        let y = below ? ground-(dizzy ? 0.76 : 0.45)*unit-gap-size.height : peak
+        return NSRect(x:floor(max(6,min(rect.width-size.width-6,x-size.width/2))),
+                      y:floor(max(4,min(rect.height-size.height-4,y))),width:size.width,height:size.height)
     }
     func view(_ rect: NSRect, root: Matrix, offline: Bool = false) -> View {
         let at = origin(root), unit = ppu*CGFloat(root.columns.0.x)
@@ -90,6 +138,17 @@ struct StageLayout {
 }
 
 extension View {
+    // 用身体根节点定平面，点头、晃肩都不会把静止的鼠标推到范围外。
+    func cursor(_ pixel: SIMD2<Float>, motion: Motion) -> SIMD2<Float>? {
+        let profile = motion.profile
+        guard let root = motion.joints[profile.root]?.columns.3, let hip = motion.joints["hip"]?.columns.3 else { return nil }
+        let p = plane(pixel,z:root.z)
+        let height = hip.y > 1.75 ? profile.sightHeight.y : profile.sightHeight.x
+        let dx = p.x-root.x, dy = p.y-root.y-height
+        let car = motion.settled && abs(p.x) <= 3.25 && p.y >= -0.45 && p.y <= 2.25
+        return dx*dx+dy*dy <= 6.76 || car ? SIMD2(p.x,p.y) : nil
+    }
+
     func plane(_ pixel: SIMD2<Float>, z: Float) -> Vec {
         let q = SIMD2(pixel.x-Float(width)/2,Float(height)/2-pixel.y)/camera.w
         let p = Vec(q.x+center.x,q.y+center.y,0)
@@ -124,6 +183,21 @@ extension Stage {
                 if inside(body*slots[i],box) { return .tape(i) }
             }
             if let i = hover, inside(body*positions[i],Vec(0.7554,0.483,0.08)) { return .tape(i) }
+        }
+        // 摔到车前以后，挡在按钮前的爪子和鞋也归浣熊。透明处仍先由像素掩码排除。
+        if motion.dizzyTime != nil {
+            func front(_ joint: String, _ shift: Vec, _ volume: Vec) -> Bool {
+                guard let m = motion.joints[joint], m.columns.3.z > 0.827 else { return false }
+                return inside(m*actMatrix(shift),volume)
+            }
+            if front("head",Vec(0,0.49,0),Vec(0.65,0.61,0.76)) ||
+                front("torso",Vec(0,0.32,0),Vec(0.38,0.49,0.52)) { return .actor }
+            for side in ActRig.sides {
+                if front("foot_"+side,Vec(0.09,0,0),Vec(0.29,0.16,0.17)) ||
+                    front("hand_"+side,.zero,Vec(repeating:0.18)) ||
+                    front("thigh_"+side,Vec(0,-0.21,0),Vec(0.18,0.23,0.18)) ||
+                    front("shin_"+side,Vec(0,-0.21,0),Vec(0.18,0.23,0.18)) { return .actor }
+            }
         }
         // 扩大三键整组的外沿，组内从相邻键的中点分开。
         let key = body.inverse*Four(view.plane(pixel,z:0.827),1)

@@ -21,6 +21,7 @@ final class ActFace {
     private var elapsed: Float = 0, paused: Float = 0, dwell: Float = 0, lean: Float = 0, wander: Float = 0
     private var count = 0, choice = 0, lastSlot = -1
     private(set) var kind = ""
+    private(set) var tracking: Float = 0
     private var fixing: Float = 0, jitter: Float = 0, dt: Float = 0
     private var point = Vec.zero, previous: Vec?, flow = Vec.zero
     private var iris = SIMD2<Float>.zero, start = SIMD2<Float>.zero, tremor = SIMD2<Float>.zero
@@ -87,11 +88,7 @@ final class ActFace {
         let viewer = ("viewer", Optional(f.viewer), -1)
         if clicked || f.face["bye", default: 0] > 0 || (phase == .leave && elapsed < 0.5) { return viewer }
         if phase == .jump { return ("seat",nil,-1) }
-        if let xy = f.pointer {
-            let at = Vec(xy.x, xy.y, f.group.z)
-            let ray = f.viewer - at
-            return ("cursor",at + ray * (1.86 / max(0.001,simd_length(ray))),-1)
-        }
+        if f.pointer != nil { return ("cursor",nil,-1) }
         switch phase {
         case .walk where count == 2: return viewer
         case .select:
@@ -124,11 +121,21 @@ final class ActFace {
             start = iris
         }
         fixing += dt
-        let direct = kind == "viewer" || kind == "cursor"
+        let cursor = kind == "cursor", direct = kind == "viewer" || cursor
         let handling = kind == "deck" || kind == "paw" || kind == "wait"
         let catching = f.face["catching", default: 0], press = f.face["press", default: 0]
         var yaw: Float = -0.53 + wander * 0.23, pitch: Float = -0.037, offset: Float = 0
-        if let target {
+        if cursor, let xy = f.pointer {
+            // 眼高处对视。沿同一个圆缓缓收住转幅，站着向左少转一点。
+            let dx = xy.x - f.group.x, dy = xy.y - actMix(profile.sightHeight.x,profile.sightHeight.y,f.sit)
+            let x = dx / sqrt(1.69 + dx*dx + dy*dy)
+            let y = dy / sqrt(1.44 + dy*dy + 0.38*dx*dx / (1 + 0.19*dx*dx))
+            let center = f.angle - atan2(f.viewer.z-f.group.z,f.viewer.x-f.group.x)
+            let turn = x * actMix(0.67 + 0.28*x,0.86,f.sit)
+            yaw = center + turn + 0.22*x
+            offset = -0.22*x
+            pitch = 0.555*y - 0.052
+        } else if let target {
             var d = actRot(0,f.angle,0).act(target - f.group)
             d.y -= actMix(profile.sightHeight.x,profile.sightHeight.y,f.sit)
             yaw = -atan2(d.z,d.x)
@@ -156,22 +163,27 @@ final class ActFace {
             yaw = -0.61
             pitch = -0.23
         }
-        yaw = simd_clamp(yaw,-1.56,1.02)
-        point = actRot(0,yaw - f.angle,profile.chin + simd_clamp(pitch,-0.32,0.29)).act(Vec(1,0,0))
+        if !cursor { yaw = simd_clamp(yaw,-1.56,1.02) }
+        point = actRot(0,yaw - f.angle,profile.chin + (cursor ? pitch : simd_clamp(pitch,-0.32,0.29))).act(Vec(1,0,0))
         let surprise = express(f)
         if fixing >= (clicked || handling ? 0.044 : 0.074) {
             let listen = f.face["listen", default: 0], scratch = f.face["scratch", default: 0]
             let yawn = f.face["yawn", default: 0], idle = f.face["idle", default: 0]
-            let tilt = direct ? 0.186 * lean * (1 - 0.52 * f.sit) : 0.042 * lean
+            let tilt = cursor ? 0 : direct ? 0.186 * lean * (1 - 0.52 * f.sit) : 0.042 * lean
             let roll = tilt * (1 - max(listen,scratch,yawn)) - 0.215 * scratch + 0.296 * listen
                 - 0.12 * f.face["peek", default: 0] - 0.09 * surprise + yawn * (0.13 - 0.17 * actRamp(0.9,2.38,idle))
-            let chin = simd_clamp(pitch * (pitch < 0 ? 0.49 : 0.75),-0.078,0.211)
+            let chin = cursor ? 0.64 * pitch + 0.04 * yawn :
+                simd_clamp(pitch * (pitch < 0 ? 0.49 : 0.75),-0.078,0.211)
                 + 0.091 * surprise + 0.146 * yawn + 0.04 * f.face["hurry", default: 0] + 0.024 * listen
-            let look = simd_clamp(yaw + offset,-1.45 + 0.6 * f.sit,0.84)
+            let look = cursor ? yaw + offset : simd_clamp(yaw + offset,-1.45 + 0.6 * f.sit,0.84)
             let rate = settle(clicked || handling ? 20 : direct ? 14 : 12)
             gaze.yaw += simd_clamp((look - gaze.yaw) * rate,-5.35 * dt,5.35 * dt)
             gaze.pitch = actMix(gaze.pitch,chin,rate)
             gaze.tilt = actMix(gaze.tilt,roll,settle(8))
+            if cursor || tracking > 0 {
+                tracking = actMix(tracking,cursor ? 1 : 0,rate)
+                if tracking < 0.0001 { tracking = 0 }
+            }
         }
         if fixing >= 0.154 {
             let turn = f.sit > 0 ? yaw * 0.18 : (yaw + 0.47) * 0.107
@@ -235,13 +247,15 @@ final class ActFace {
         let bright = max(pride,cue("open"),hit,curious,next)
         let hold = max(glad,bye,catching,press,cue("fly"),cue("open")) > 0
         let room = lids(f,sparkle,soft,hold)
-        let wide = change("wide",sparkle,29)
+        // 追鼠标时别把眼睛眯到底，给随瞳孔下移的上眼皮留空间。
+        let wide = change("wide",max(sparkle,0.19 * tracking),29)
         let narrow = max(soft ? 0.18 : 0.066,0.51 * peek,0.53 * hurry,0.34 * scratch,
                          0.26 * pride,0.43 * press,0.35 * tap,hit,cue("squint"))
-        let pinch = change("squint",narrow,17)
+        let squeeze = 1 - 0.62 * tracking
+        let pinch = change("squint",narrow * squeeze,17)
         values["wide"] = room * wide
         values["squint"] = room * (1 - wide) * pinch
-        values["squint_R"] = room * (1 - wide) * (1 - pinch) * max(0.45 * listen,0.32 * scratch,0.36 * peek)
+        values["squint_R"] = room * (1 - wide) * (1 - pinch) * max(0.45 * listen,0.32 * scratch,0.36 * peek) * squeeze
 
         // 眉先起，嘴角随后。咬下饼干的时刻跟手，不再额外延迟。
         @discardableResult
@@ -268,7 +282,7 @@ final class ActFace {
     }
 
     // 虹膜跟视线走，角膜只沿着眼窝后缩。眼皮与投影共用同一条弧。
-    private func eye(_ side: Float, _ shut: Float, _ squint: Float, _ brow: Float) -> Eye {
+    private func eye(_ side: Float, _ shut: Float, _ squint: Float, _ brow: Float, _ iris: SIMD2<Float>) -> Eye {
         let wide = values["wide", default: 0], pinch = squint * (1 - wide)
         let press = values["brow_down", default: 0], open = 1 - shut
         let cheek = actUnit(values["cheek_up", default: 0] + 0.38 * values["smile", default: 0]
@@ -285,16 +299,61 @@ final class ActFace {
                    lift: brow, press: press, wide: wide, shut: shut, recess: 0.011 * shut + 0.004 * pinch)
     }
 
-    func apply(head: Matrix, profile: ActorProfile, joints: inout [String:Matrix], weights: inout [String:Float]) {
+    func apply(head: Matrix, profile: ActorProfile, joints: inout [String:Matrix], weights: inout [String:Float], dizzy: ActDizzy = ActDizzy(),
+               act: FireworkPose? = nil) {
         // 扣掉转头、歪头和点头的角度，使眼珠继续看同一个目标。
         let d = head.transpose * Four(point,0)
         let yaw = -atan2(d.z,max(0.16,d.x)), pitch = atan2(d.y,hypot(d.x,d.z))
-        let aim = SIMD2(simd_clamp(0.9 * yaw + tremor.x,-0.24,0.24),simd_clamp(0.78 * pitch + tremor.y,-0.205,0.17))
+        let shake = kind == "cursor" ? .zero : tremor
+        let aim = SIMD2(simd_clamp(0.9 * yaw + shake.x,-0.24,0.24),simd_clamp(0.78 * pitch + shake.y,-0.205,0.17))
         // 从一端扫到另一端仍比头快，但不能在一帧内横穿眼白。
         let delta = start + (aim - start) * actRamp(0,0.036,fixing) - iris
         let step = min(0.28,10.5 * dt)
         iris += delta * min(1,step / max(0.00001,simd_length(delta)))
-        let turn = Matrix(actRot(0,iris.x,iris.y))
+        let mix = dizzy.weight, t = dizzy.time ?? 0
+        var spin = dizzy.warning*0.75
+        if mix > 0 {
+            let swirl = actRamp(1.53,1.18,t)+actPeak(t,2.19,2.36,2.62,2.85)
+            let miss = actPeak(t,1.13,1.38,1.99,2.16)
+            let blink = max(actPeak(t,2.08,2.17,2.23,2.32),actPeak(t,2.38,2.44,2.49,2.54),
+                            actPeak(t,2.57,2.64,2.67,2.73),actPeak(t,2.76,2.84,3.04,3.16))
+            let proud = actPeak(t,4.51,5.04,5.79,5.98)
+            spin = actMix(spin,swirl,mix)
+            func set(_ key: String, _ x: Float) { values[key] = actMix(values[key] ?? 0,x,mix) }
+            set("blink_L",blink)
+            set("blink_R",max(blink,0.41*swirl))
+            set("wide",max(0.62*swirl,miss))
+            set("squint",max(0.17*proud,0.41*actPeak(t,3.22,3.4,3.66,3.92)))
+            set("squint_R",0.33*proud)
+            set("brow_down",0)
+            set("brow_up",miss)
+            set("brow_L_up",swirl)
+            set("brow_R_up",proud)
+            set("mouth_open",0.19*swirl+0.92*miss)
+            set("frown",0.22*actPeak(t,2.17,2.41,3.52,3.97))
+            set("smile",0.4*proud)
+            set("smirk",0.71*swirl+0.42*proud)
+            set("cheek_up",0.62*proud)
+        }
+        if let act, act.look > 0 {
+            for key in ["blink_L","blink_R","wide","squint","squint_R","brow_up","brow_down","brow_L_up","brow_R_up",
+                        "mouth_open","frown","smile","smirk","cheek_up","nose_wrinkle","ear_L","ear_R"] {
+                values[key] = actMix(values[key] ?? 0,act.face[key] ?? 0,act.look)
+            }
+        }
+        if dizzy.recovery < 0.5 {
+            let blink = actPeak(dizzy.recovery,0,0.085,0.25,0.37)
+            for k in ["blink_L","blink_R"] { values[k] = max(blink,values[k] ?? 0) }
+        }
+        let angle = dizzy.time == nil ? drift.w*13 : t*14
+        var target = iris
+        if mix > 0 {
+            let down = actPeak(t,3.21,3.56,4.3,4.61)+actPeak(t,5.09,5.21,5.37,5.54)
+            let look = actPeak(t,5.38,5.57,5.78,5.96)
+            let upward = actPeak(t,4.37,4.64,4.91,5.13)
+            target = iris+(SIMD2(0.035*look-0.14*upward,0.14*upward-0.157*down-0.07*look)-iris)*mix
+        }
+        if let act { target += (act.iris-target)*act.look }
         for (name,value) in values where name != "squint_R" { weights[name] = value }
         let smile = values["smile", default: 0], cheek = values["cheek_up", default: 0]
         for (i,k) in ActRig.sides.enumerated() {
@@ -303,7 +362,13 @@ final class ActFace {
             let grinSide = actUnit(smile + smirk)
             let squint = actUnit(values["squint", default: 0] + (i == 0 ? 0 : values["squint_R", default: 0]))
             let brow = actUnit(values["brow_up", default: 0] + values["brow_" + k + "_up", default: 0])
-            let e = eye(s,values["blink_" + k, default: 0],squint,brow)
+            var gaze = target
+            if spin > 0 {
+                let phase = angle*s+(i == 0 ? 0 : 2.25)
+                gaze += (SIMD2(0.235*cos(phase),0.183*sin(phase))-gaze)*spin
+            }
+            let turn = Matrix(actRot(0,gaze.x,gaze.y))
+            let e = eye(s,values["blink_" + k, default: 0],squint,brow,gaze)
             eyes[i] = e
             let socket = head * Matrix.move(profile.socket.x,profile.socket.y,profile.socket.z * s)
             joints[profile.eyeNode + k] = socket * turn

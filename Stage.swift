@@ -13,17 +13,21 @@ final class Stage {
     private(set) var motion: Motion!
     private(set) var window: StageWindow?
     private var program: Program?
-    private var finished: (() -> Void)?
-    private var age = 0.0, speed = 1.0, greetingUntil = 0.0
-    private var pendingHide = false, pendingOpen = false, pendingEnd = false
+    private(set) var finished: (() -> Void)?
+    private(set) var age = 0.0
+    private var speed = 1.0, greetingUntil = 0.0
+    private(set) var pendingHide = false, pendingOpen = false, pendingEnd = false
     private var items = [TapeItem](), received = false
     private struct Update {
         var rows: [TapeItem], covers = [String:CGImage]()
     }
     private var incoming: Update?, replacement: Update?
-    private var selecting = false, holding = false, keyboardFocus = false
+    var busy: Bool { incoming != nil || selection != nil || queued > 0 || holding || finished != nil }
+    private var selecting = false, keyboardFocus = false
+    private(set) var holding = false
     private var changing = [Int](), recheckArt = false
-    private var queued = 0, swapping = false
+    private(set) var queued = 0
+    private var swapping = false
     private struct Selection {
         let page: Int, id: String, pid: pid_t?
     }
@@ -41,11 +45,17 @@ final class Stage {
     private(set) var message: Notice?, buttonTime = [Double](repeating:-1,count:3)
     private(set) var lastSlot = -1, festivalCue = Step.idle
     private var lastMinute = -1
+    private var shake = ActShake(), sampling = false, coolUntil = 0.0
+    // 烟花这一场。切换时记下，等到能演的时候演一次。
+    var fireworkDue: FireworkDue?, fireworkSeed: UInt64?
+    var show: Firework?, showTime: Float = 0, showStop: Float?
+    var fireworkBox: FireworkBox?
+    private(set) var layout: StageLayout?
     private var pages: Int { max(1,(items.count+5)/6) }
     var choosing: Bool { step == .browse || step == .deal || step == .fold || step == .exchange }
     var activeBay: Int { choosing ? (hover ?? -1) : lastSlot }
     var note: Notice? { step == .browse || step == .exchange || step == .sit || step == .wait ? message : nil }
-    var fps: Int { step == .sit ? (saving ? 20 : 30) : (saving ? 30 : 60) }
+    var fps: Int { step == .sit && show == nil && motion?.fireworkTime == nil ? (saving ? 20 : 30) : (saving ? 30 : 60) }
     var display: Car.Panel {
         if festival && (step == .enter || step == .open && age < 0.08 || time < greetingUntil) { return .greeting(L("greeting")) }
         switch step {
@@ -93,6 +103,9 @@ extension Stage: StageControl {}
         }
     }
     func arrange(_ layout: StageLayout) {
+        // 拖走或换屏以后，留白和原来量的不一样了。
+        if self.layout != nil { stopFirework() }
+        self.layout = layout
         layout.place(motion)
         input.lens = layout.lens
         hoverZoom = layout.hoverZoom
@@ -101,7 +114,7 @@ extension Stage: StageControl {}
         motion = actor
         actor.halfWidth = half
         pendingHide = false; pendingOpen = false
-        time = 0; greetingUntil = 0; lastMinute = -1
+        time = 0; coolUntil = 0; resetShake(); greetingUntil = 0; lastMinute = -1
         positions = StageTape.closed; deck = StageTape.inserted; drawer = 0; flap = 0
         buttonTime = [-1,-1,-1]
         input = PerformanceInput()
@@ -127,7 +140,8 @@ extension Stage: StageControl {}
         let prior = finished
         finished = { prior?(); done() }
         dismiss()
-        speed = 12
+        // 在空中先接完落地动作，避免退出加速跨过整段下落。
+        speed = motion?.dizzyTime == nil ? 12 : 1
         // 切换空间或合盖时，帧钟可能已停。
         DispatchQueue.main.asyncAfter(deadline:.now()+0.75) { [weak self] in
             if let self, self.finished != nil { self.hide() }
@@ -140,6 +154,7 @@ extension Stage: StageControl {}
     private func hide() {
         let again = pendingOpen && finished == nil
         setSelecting(false)
+        clearFirework(); layout = nil
         mode = .hidden; step = .idle; motion = nil
         window?.close(); window = nil
         hover = nil; choice = nil; speed = 1; queued = 0; selection = nil
@@ -189,7 +204,33 @@ extension Stage: StageControl {}
         } else { incoming = prepared }
     }
 
-    func hold(_ down: Bool) { holding = down }
+    func hold(_ down: Bool) {
+        holding = down
+        if down { resetShake() }
+    }
+
+    private var canShake: Bool {
+        step == .sit && playing && !holding && !pendingHide && !pendingOpen && !pendingEnd &&
+            time >= coolUntil && motion.seated && motion.dizzyTime == nil && motion.fireworkTime == nil && show == nil
+    }
+    func trackShake(_ pointer: SIMD2<Float>?, at stamp: Double) {
+        guard canShake else { return }
+        let pointer = motion.watchingCursor ? pointer : nil
+        if pointer == nil && !sampling { return }
+        let p = motion.profile
+        sampling = true
+        shake.sample(pointer.map { $0-SIMD2(p.seat.x,p.sightHeight.y) },at:stamp)
+    }
+    func resetShake() {
+        shake.reset()
+        sampling = false
+        motion?.shakeLevel = 0
+    }
+    func startDizzy() {
+        guard canShake else { return }
+        resetShake()
+        motion.startDizzy()
+    }
 
     private func exchangeIfReady() {
         guard let next = incoming, !holding, !pendingHide, window?.overTape != true,
@@ -246,6 +287,7 @@ extension Stage: StageControl {}
         if selection?.pid == pid { selection = nil }
     }
     func loading() {
+        resetShake()
         loadingSong = true
         if playing { playing = false; motion?.cue(.pause) }
     }
@@ -253,12 +295,13 @@ extension Stage: StageControl {}
         let wasPlaying = playing, waiting = loadingSong
         loadingSong = false
         playing = state.playing
+        if !playing { resetShake() }
         if playing { pendingEnd = false }
         let title = state.artist.isEmpty ? state.title : state.title+" — "+state.artist
         let next = !title.isEmpty && title != song
         if !title.isEmpty { song = title }
         guard let motion, loaded != nil else { return }
-        let standing = step == .sit && (motion.joints["hip"]?.columns.3.y ?? 0) < 1.75
+        let standing = step == .sit && motion.dizzyTime == nil && motion.fireworkTime == nil && !motion.seated
         if playing && (step == .wait || waiting && step == .park || standing && !wasPlaying) {
             if step == .wait { start(.beat,.firstBeat) }
             else { motion.cue(.firstBeat); if step == .sit { start(.park) } }
@@ -287,12 +330,15 @@ extension Stage: StageControl {}
         guard motion != nil, pulse.bars.count == 24 else { return }
         motion.receive(pulse)
     }
-    func setFestival(_ on: Bool) {
+    func setFestival(_ on: Bool, switched: Bool) {
         guard festival != on else { return }
         festival = on
         greetingUntil = 0
         if on && mode == .select { greet() }
         else if mode == .inserting { festivalCue = .park }
+        // 换回日常版立刻收掉。藏着时切过去的，记到下次坐好。
+        if on && switched { fireworkDue = mode == .hidden ? .seat : .any }
+        else if !on { fireworkDue = nil; stopFirework() }
     }
     func setLowPower(_ on: Bool) { saving = on }
     func look(_ pointer: SIMD2<Float>?) { input.pointer = pointer }
@@ -304,6 +350,7 @@ extension Stage: StageControl {}
         motion?.cue(.hover(valid))
     }
     func tap(_ hit: StageHit) {
+        resetShake()
         if case .button(let i) = hit { press(i); return }
         if hit == .notice { onEvent?(.fix(note?.action)); return }
         if step == .exchange, case .tape(let i) = hit {
@@ -379,6 +426,8 @@ extension Stage: StageControl {}
         guard let request = selection, request.page == page, !pendingHide,
               let i = shelf.firstIndex(where:{ $0?.id == request.id }), available(i)
         else { selection = nil; return }
+        // 选带优先。浣熊先跑回车把，回来再接这一盘。
+        if motion.fireworkTime != nil { stopFirework(); speed = max(speed,2); return }
         window?.keys(false)
         choice = i
         point(nil)
@@ -397,7 +446,11 @@ extension Stage: StageControl {}
         start(.insert,.choose(choice))
     }
     private func start(_ step: Step, _ cue: Cue? = nil) {
-        if step != self.step { window?.endDrag() }
+        if step != self.step {
+            if motion.fireworkTime == nil { clearFirework() }
+            if self.step == .sit { resetShake() }
+            window?.endDrag()
+        }
         self.step = step; age = 0
         if let cue { motion.cue(cue) }
     }
@@ -422,6 +475,16 @@ extension Stage: StageControl {}
         start(.park,.park)
     }
     private func reopen() {
+        if motion.fireworkTime != nil {
+            if !pendingEnd { pendingOpen = true }
+            stopFirework()
+            return
+        }
+        if motion.dizzyTime != nil {
+            if !pendingEnd { pendingOpen = true }
+            motion.interruptDizzy()
+            return
+        }
         mode = .entering; festivalCue = .reopen; pendingOpen = false
         start(.reopen,.reopen)
         setSelecting(true)
@@ -430,11 +493,14 @@ extension Stage: StageControl {}
         window?.keys(false)
         setSelecting(false)
         queued = 0; selection = nil
+        stopFirework()
         if step == .exchange { speed = 5; return }
         point(nil)
         start(.pack)
     }
     private func leave() {
+        if motion.fireworkTime != nil { stopFirework(); return }
+        if motion.dizzyTime != nil { motion.interruptDizzy(); return }
         mode = .leaving; festivalCue = .leave; greetingUntil = 0
         start(.leave,.leave)
     }
@@ -478,7 +544,7 @@ extension Stage: StageControl {}
         else { start(.deal) }
     }
 
-    func advance(_ dt: Double) {
+    func advance(_ dt: Double, now: Double? = nil) {
         guard let motion else { return }
         let tick = dt*speed
         let before = age
@@ -489,7 +555,20 @@ extension Stage: StageControl {}
         }
         input.playing = playing; input.lowPower = saving
         motion.visibleSlots = shelf.indices.reduce(UInt8(0)) { available($1) ? $0 | (1 << $1) : $0 }
+        if sampling {
+            if canShake {
+                motion.shakeLevel = shake.level(at:now ?? time)
+                if motion.shakeLevel >= 1 && motion.watchingCursor { startDizzy() }
+            } else { resetShake() }
+        }
+        if fireworkDue != nil { tryFirework() }
+        let performing = motion.dizzyTime != nil
         motion.update(tick,input)
+        if show != nil { advanceFirework(tick) }
+        if performing && motion.dizzyTime == nil {
+            coolUntil = time+8
+            if finished != nil { speed = 12 }
+        }
         let pose = motion.car
         drawer = pose.drawer; flap = motion.flap
         fan -= Float(dt)*(playing ? 8 : 2)
@@ -512,12 +591,14 @@ extension Stage: StageControl {}
                 lifted[i] += (goal-lifted[i])*blend
                 positions[i] = lift(StageTape.open[i],i)
             }
-            exchangeIfReady()
+            if selection != nil && motion.fireworkTime == nil { speed = 1; confirmSelection() }
+            if step == .browse { exchangeIfReady() }
         case .exchange: exchange(t)
         case .fold, .pack:
             let duration: Float = 0.58
             fly(1-t/duration,tick,back:true)
             if t >= duration {
+                if step == .pack && motion.fireworkTime != nil { return }
                 if pendingHide { leave() }
                 else if step == .pack { park() }
                 else {
@@ -558,7 +639,13 @@ extension Stage: StageControl {}
                 else { start(.deal) }
             }
         case .leave: if motion.settled { hide() }
-        case .idle, .sit: break
+        case .sit:
+            // 火花收干净再换场，窗口只变一次。
+            if motion.dizzyTime == nil && motion.fireworkTime == nil && fireworkSample == nil {
+                if pendingHide { leave() }
+                else if pendingOpen || pendingEnd { reopen() }
+            }
+        case .idle: break
         }
     }
 

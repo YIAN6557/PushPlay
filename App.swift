@@ -328,6 +328,9 @@ import iTunesLibrary
                                                 isARepeat: false, keyCode: UInt16(kVK_Return)) { window.sendEvent(e) }
                 case "quit": if NSApp != nil { quit() }
                 #if !T3_STUB
+                case "dizzy": (stage as? Stage)?.startDizzy()
+                case "firework":
+                    if appearance.festival { (stage as? Stage)?.fireworkDue = .any } else { toggleFestival() }
                 case let name where name.hasPrefix("tape"):
                     if stage.mode == .select, let n = Int(name.dropFirst(4)), (1...6).contains(n) { (stage as? Stage)?.tap(.tape(n - 1)) }
                 #endif

@@ -99,3 +99,13 @@ float3 displayRGB(float3 c) {
     }
     return select(12.92*c,1.055*pow(max(0.,c),1./2.4)-.055,c>.0031308);
 }
+
+#ifdef FIREWORK
+// 柔面光源，保留一点环境反射。用车架坐标算距离，角落缩小后照度不变。
+inline float3 festivalLight(float3 position, float3 normal, constant Frame& f) {
+    float3 v = f.flare.xyz-position;
+    float d = dot(v,v);
+    float facing = saturate(.33+.67*dot(normal,v)*rsqrt(d+.12));
+    return f.tint.rgb*(f.flare.w*(.09+.91*facing)/(1.+.029*d));
+}
+#endif

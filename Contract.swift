@@ -56,12 +56,14 @@ protocol StageControl: AnyObject {
     func ended()
     func notice(_ notice: Notice?)
     func receive(_ pulse: Pulse)
-    func setFestival(_ on: Bool)
+    func setFestival(_ on: Bool, switched: Bool)
     func setLowPower(_ on: Bool)
 }
 
 extension StageControl {
     func setLibrary(_ items: [TapeItem]) { setLibrary(items, recheck: false) }
+    // 启动时本来就是新春版的不算切换，只有用户亲手切过去才放烟花。
+    func setFestival(_ on: Bool) { setFestival(on, switched: false) }
 }
 
 // 表演：浣熊全身、推车位移、舱盖、抽屉、夹爪和选中的那一盘，手和物体要对上，所以归一处管

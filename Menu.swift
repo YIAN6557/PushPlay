@@ -79,7 +79,7 @@ extension App {
     @objc func toggleFestival() {
         guard !quitting else { return }
         appearance.festival.toggle()
-        stage.setFestival(appearance.festival)
+        stage.setFestival(appearance.festival, switched: true)
     }
 
     @objc private func about() {

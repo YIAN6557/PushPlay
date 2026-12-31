@@ -99,14 +99,14 @@ def run(*args):
 
 def build():
     info = plistlib.loads(read(Path('Info.plist')))
-    require(info['CFBundleIdentifier'] == 'local.pushplay.app' and info['CFBundleShortVersionString'] == '1.0'
+    require(info['CFBundleIdentifier'] == 'local.pushplay.app' and info['CFBundleShortVersionString'] == '1.0.1'
             and info['CFBundleExecutable'] == 'PushPlay' and info['LSMinimumSystemVersion'] == '15.0',
             '请核对 Info.plist 的标识、版本和最低系统')
     actors = info['PushPlayCharacters']
     require(actors and len(actors) == len(set(actors)) and
             all(re.fullmatch('[a-z][a-z0-9_]*', key) and key not in
                 {'car','tape','extra','decals'} for key in actors), '请检查角色名单')
-    files = [Path(key + '.metal') for key in ('Geometry','Light','Raccoon','Car','Surface')]
+    files = [Path(key + '.metal') for key in ('Geometry','Light','Raccoon','Car','Surface','FireworkProps','Firework')]
     files += [Path('Data', key + '.' + ext) for key in ('car','tape',*actors,'extra','decals')
               for ext in (('json','bin') if key in ('extra','decals') else ('json','bin','astc'))]
     files += [Path('music', key) for key in ('album.applescript','art.applescript','library.js','play.js','status.js')]

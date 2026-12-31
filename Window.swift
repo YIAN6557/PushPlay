@@ -31,6 +31,7 @@ private final class StagePanel: NSPanel {
     private var alert: CATextLayer?, previousMessage = ""
     private var wantsKeys = true, keyboard = false
     private(set) var overTape = false
+    private var sparks: FireworkPass?, sparkTask: Task<Void,Never>?
     private(set) var renderer: Renderer?
     private(set) var frames = 0
     var suspended: Bool { !pauses.isEmpty || panel?.occlusionState.contains(.visible) != true }
@@ -116,14 +117,18 @@ private final class StagePanel: NSPanel {
         nc.addObserver(self,selector:#selector(state),name:NSWindow.didChangeOcclusionStateNotification,object:p)
         nc.addObserver(self,selector:#selector(state),name:NSWindow.didChangeBackingPropertiesNotification,object:p)
         monitor = NSEvent.addGlobalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown,.otherMouseDown]) { [weak self] _ in
+            self?.stage?.resetShake()
             self?.keys(false)
         }
-        pointer = NSEvent.addGlobalMonitorForEvents(matching:.mouseMoved) { [weak self] _ in self?.track() }
+        pointer = NSEvent.addGlobalMonitorForEvents(matching:.mouseMoved) { [weak self] event in self?.track(event) }
         p.orderFrontRegardless()
         resume()
     }
 
     func close() {
+        sparkTask?.cancel()
+        sparkTask = nil; sparks = nil
+        stage?.resetShake()
         endDrag()
         stop()
         NotificationCenter.default.removeObserver(self)
@@ -162,7 +167,7 @@ private final class StagePanel: NSPanel {
         default: break
         }
         if !pauses.isEmpty { endDrag(); keys(false); panel?.ignoresMouseEvents = true }
-        if note.name == NSApplication.didChangeScreenParametersNotification { endDrag() }
+        if note.name == NSApplication.didChangeScreenParametersNotification { stage?.resetShake(); endDrag() }
         if note.name != NSWindow.didChangeOcclusionStateNotification { reflow() }
         // 拔屏后窗口若在屏外，帧钟会先停，不能等下一帧才移回来。
         if let panel, let stage, stage.motion != nil, !panel.frame.intersects(layout.area) {
@@ -172,7 +177,7 @@ private final class StagePanel: NSPanel {
     }
     private func stop() { clock?.cancel(); clock = nil }
     private func resume() {
-        guard let stage, panel != nil, !suspended else { stop(); return }
+        guard let stage, panel != nil, !suspended else { stage?.resetShake(); stop(); return }
         if clock != nil && rate == stage.fps { return }
         stop()
         rate = stage.fps
@@ -183,11 +188,35 @@ private final class StagePanel: NSPanel {
         clock = timer
         timer.resume()
     }
+    // 烟花的着色器在它下车时就备好，点着的那一帧不卡。演完连同缓冲一起放掉。
+    private func light(_ stage: Stage, _ renderer: Renderer) {
+        guard stage.show != nil else {
+            sparkTask?.cancel()
+            sparkTask = nil; sparks = nil
+            if renderer.firework != nil { renderer.firework = nil }
+            return
+        }
+        if sparks == nil && sparkTask == nil {
+            let device = program.device, root = stage.root
+            sparkTask = Task { [weak self] in
+                let pass = try? await FireworkPass.prepare(device,root)
+                guard !Task.isCancelled, let self else { return }
+                self.sparks = pass
+                self.sparkTask = nil
+            }
+        }
+        // 备好以前先不画。道具要出场了还没好，就当场建。
+        guard sparks != nil || stage.showTime > 1.2 else { return }
+        if renderer.fireworkPass == nil { renderer.fireworkPass = sparks }
+        renderer.firework = stage.fireworkSample
+        if sparks == nil { sparks = renderer.fireworkPass }
+    }
+
     private func tick() {
-        guard let stage, !suspended else { stop(); return }
+        guard let stage, !suspended else { stage?.resetShake(); stop(); return }
         let now = CACurrentMediaTime()
         if now >= checkAt { reflow(); checkAt = now+1 }
-        stage.advance(max(0,min(now-lastTick,0.05)))
+        stage.advance(max(0,min(now-lastTick,0.05)),now:now)
         lastTick = now
         guard let panel, stage.motion != nil else { return }
         let rect = layout.frame(stage)
@@ -203,9 +232,10 @@ private final class StagePanel: NSPanel {
             if rebuild {
                 let car = renderer?.scene.car
                 let reuse = renderer?.compact == compact && renderer?.festive == stage.festival ? renderer?.scene : nil
+                let fine = reuse != nil && stage.fireworkBox != nil ? renderer?.fine : nil
                 if let error = renderer?.finish() { throw error }
                 renderer = nil
-                renderer = try Renderer(stage,view:view,program:program,compact:compact,car:car,reuse:reuse)
+                renderer = try Renderer(stage,view:view,program:program,compact:compact,car:car,reuse:reuse,fine:fine)
                 if compact { DispatchQueue.main.async { malloc_zone_pressure_relief(nil,0) } }
             }
             guard let renderer else { return }
@@ -218,6 +248,7 @@ private final class StagePanel: NSPanel {
                 }
             }
             bubble(stage,rect)
+            light(stage,renderer)
             layer.presentsWithTransaction = change
             guard let drawable = layer.nextDrawable() else { return }
             try renderer.draw(stage,view:view,into:drawable.texture,drawable:drawable,sync:change)
@@ -254,10 +285,11 @@ private final class StagePanel: NSPanel {
         if !visible, hit != stage.hover.map(StageHit.tape) { return nil }
         return hit
     }
-    private func track() {
+    private func track(_ event: NSEvent? = nil) {
         guard let stage, let panel, let renderer, !suspended, drag == nil else { return }
         let p = NSEvent.mouseLocation
-        if lastPoint != p {
+        let moved = lastPoint != p
+        if moved {
             lastPoint = p; keyboard = false; mouseTime = stage.time
         }
         let target = hit(p)
@@ -269,14 +301,25 @@ private final class StagePanel: NSPanel {
             overTape = slot != nil
             if !keyboard { stage.point(slot) }
         }
-        guard stage.time-mouseTime < 2.25, panel.frame.contains(p) else { stage.look(nil); return }
-        let v = renderer.view
-        let q = panel.convertPoint(fromScreen:p)
-        let pixel = SIMD2(Float(q.x/panel.frame.width)*Float(v.width),Float(1-q.y/panel.frame.height)*Float(v.height))
-        guard let head = stage.motion?.joints["head"]?.columns.3 else { stage.look(nil); return }
-        let pos = v.plane(pixel,z:head.z)
-        let dx = pos.x-head.x, dy = pos.y-head.y-0.39
-        stage.look(dx*dx+dy*dy < 6.76 ? SIMD2(pos.x,pos.y) : nil)
+        // 视线可以越过透明面板，点击仍只认上面的像素命中。
+        let frame = panel.frame, margin = layout.ppu * 1.3
+        func cursor(at point: NSPoint) -> SIMD2<Float>? {
+            guard stage.time-mouseTime < 2.25, frame.insetBy(dx:-margin,dy:-margin).contains(point),
+                  layout.area.contains(point), let motion = stage.motion else { return nil }
+            let v = renderer.view
+            let q = panel.convertPoint(fromScreen:point)
+            let pixel = SIMD2(Float(q.x/frame.width)*Float(v.width),Float(1-q.y/frame.height)*Float(v.height))
+            return v.cursor(pixel,motion:motion)
+        }
+        let targetPoint = cursor(at:p)
+        stage.look(targetPoint)
+        guard stage.step == .sit, stage.playing, moved || event != nil else { return }
+        let stamp = event?.timestamp ?? CACurrentMediaTime()
+        guard targetPoint != nil else { stage.trackShake(nil,at:stamp); return }
+        guard NSEvent.pressedMouseButtons == 0 else { stage.resetShake(); return }
+        // 面板内外都取事件发生时的屏幕坐标。漏掉事件时，绘制帧上的当前位置兜底。
+        let at = event?.cgEvent?.unflippedLocation ?? p
+        stage.trackShake(at == p ? targetPoint : cursor(at:at),at:stamp)
     }
     fileprivate func handle(_ event: NSEvent) -> Bool {
         guard let stage, let panel else { return false }
@@ -286,8 +329,10 @@ private final class StagePanel: NSPanel {
             guard panel.takesKeys, mods.intersection([.command,.control,.option]).isEmpty else { return false }
             guard stage.key(event.keyCode,repeat:event.isARepeat) else { return false }
             keyboard = true
-        case .mouseMoved: track()
+        case .mouseMoved: track(event)
+        case .otherMouseDown: stage.resetShake(); return false
         case .leftMouseDragged,.leftMouseUp:
+            stage.resetShake()
             guard let drag else { return true }
             let point = panel.convertPoint(toScreen:event.locationInWindow)
             if drag.moved || hypot(point.x-drag.start.x,point.y-drag.start.y) >= 4 {
@@ -304,6 +349,7 @@ private final class StagePanel: NSPanel {
                 if click { stage.tap(drag.hit) }
             }
         case .leftMouseDown,.rightMouseDown,.scrollWheel:
+            stage.resetShake()
             if event.type == .scrollWheel && drag != nil { return true }
             endDrag()
             let point = panel.convertPoint(toScreen:event.locationInWindow)
@@ -342,9 +388,16 @@ private final class StagePanel: NSPanel {
         guard let note = stage.note else {
             alert?.superlayer?.removeFromSuperlayer(); alert = nil; previousMessage = ""; return
         }
-        let below = layout.origin(layout.root(stage)).y-rect.minY > 0.6*layout.ppu+4
-        let key = "\(rect.size) \(layer.contentsScale) \(below) "+note.text+"\n"+(note.button ?? "")
-        if key == previousMessage && alert?.superlayer != nil { return }
+        let key = "\(rect.width) \(layer.contentsScale) "+note.text+"\n"+(note.button ?? "")
+        if key == previousMessage, let box = alert?.superlayer {
+            let place = layout.bubble(stage,in:rect,size:box.frame.size)
+            if place != box.frame {
+                CATransaction.begin(); CATransaction.setDisableActions(true)
+                box.frame = place
+                CATransaction.commit()
+            }
+            return
+        }
         previousMessage = key
         let label = alert ?? CATextLayer()
         let text = NSMutableAttributedString(string:note.text,attributes:[.font:NSFont.systemFont(ofSize:13,weight:.medium),.foregroundColor:NSColor.white])
@@ -354,7 +407,7 @@ private final class StagePanel: NSPanel {
         let w = min(rect.width-36,ceil(text.size().width))
         let h = ceil(text.boundingRect(with:NSSize(width:w,height:200),options:[.usesLineFragmentOrigin,.usesFontLeading]).height)
         let box = CALayer()
-        box.frame = CGRect(x:floor((rect.width-w)/2)-12,y:below ? 14 : rect.height-h-30,width:w+24,height:h+16)
+        box.frame = layout.bubble(stage,in:rect,size:NSSize(width:w+24,height:h+16))
         box.backgroundColor = NSColor(calibratedWhite:0.09,alpha:0.95).cgColor
         box.cornerRadius = 12
         label.frame = CGRect(x:12,y:8,width:w,height:h+1)

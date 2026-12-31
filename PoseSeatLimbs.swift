@@ -42,7 +42,7 @@ extension SeatPose {
 
     // 手腕相对膝盖、尾尖或头部定位。肘的引导方向独立，留出袖子的空间。
     func paw(_ i: Int, profile: ActorProfile, knee: Vec, hip: Vec, head: Matrix, torso: Quat, kick: Float,
-             elbow: inout Vec, wrist: inout Quat, pad: Vec, beat: Float) -> Vec {
+             elbow: inout Vec, wrist: inout Quat, pad: Vec, beat: Float, down: Float) -> Vec {
         let left = i == 0, s: Float = left ? 1 : -1
         // 实测各坐势下裤面到腕骨的高度。屈膝时布褶随脚踢出而压低。
         let k = kick, square = k * k, up = k > 0 ? square : 0
@@ -89,7 +89,8 @@ extension SeatPose {
             reach(rear,Vec(profile.rear.x,height,profile.rear.z),Vec(0,0.027,0.317),Vec(-0.81,-0.27,0.83),actRot(0,-0.48,-0.186 + 1.7 * lift))
         }
         if drum > 0 {
-            let lift = drum * raise * (left ? 1 : 0.8) * (0.062 + 0.143 * motion) * variation
+            // 低头时仍照拍子打鼓，抬爪低一点，挥手从脸颊外侧经过。
+            let lift = drum * raise * (left ? 1 : 0.8) * (0.062 + 0.143 * motion) * variation * (1 - 0.67 * down)
             hand += Vec(0.68,1,s * 0.11) * lift
             elbow.x -= 0.14 * drum
             wrist = simd_slerp(wrist,actRot(-0.11 * s,0.25 * s,0.09),min(1,4 * lift))
@@ -118,8 +119,8 @@ extension SeatPose {
         }
         if !left && wave > 0 {
             let wag = sin(.pi * (u - 0.4) * 13)
-            let target = hip + Vec(0.286 - 0.176 * rear,0.79 + 0.052 * wag,-0.843 + 0.048 * wag + rear * 0.053)
-            reach(wave,target,Vec(0.121,0,0),Vec(0.031,-1,-0.75),actRot(0.44,-0.624,1.54 + 0.327 * wag))
+            let target = hip + Vec(0.286 - 0.176 * rear,0.79 + 0.052 * wag,-0.843 + 0.048 * wag + rear * 0.053 - 0.15 * down)
+            reach(wave,target,Vec(0.121,-0.074*down,-0.16*down),Vec(0.031,-1,-0.75),actRot(0.44,-0.624,1.54 + 0.327 * wag))
         }
         if left && point > 0 {
             reach(point,hip + Vec(0.344,0.104,0.946),Vec(0,0.178,0),Vec(-0.49,-0.18,0.74),actRot(0.061,-1.29,-0.817))

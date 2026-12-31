@@ -19,6 +19,8 @@ final class ActFlow {
     private var browseX: Float = 0, parkX: Float?
     static let parkScale: Float = 0.57
     static let parkInset: CGFloat = 1.99
+    var dizzy = ActDizzy()
+    var firework = ActFirework()
     var visibleSlots: UInt8 = 0x3f
     var trackingFlight: Bool { part == .open && visibleSlots != 0 }
 
@@ -160,6 +162,9 @@ final class ActFlow {
         music += dt
         next += dt
         stopped += tick
+        let wasDizzy = dizzy.time != nil || firework.time != nil
+        dizzy.advance(dt,&ride)
+        firework.advance(dt,&ride)
         var w = ActStep.rest
         var slope: Float = 0
         if let path = route, elapsed >= delay {
@@ -196,7 +201,7 @@ final class ActFlow {
                 let target = corner(half)
                 car.root.columns.3.x += (target-x)*(1-exp(-dt*14))
                 if ride == 0 && stopped >= 0.27 && playing && music >= 0.25 { parking = true }
-                if parking { ride = min(ActRig.land,ride+tick) }
+                if parking && !wasDizzy { ride = min(ActRig.land,ride+tick) }
                 settled = ride == ActRig.land || !parking && !playing && stopped >= 0.27
             }
         case .reopen, .leave:
@@ -215,8 +220,10 @@ final class ActFlow {
             let path = dismount && descending ? ActWalk.down : ActWalk.board
             w = path.step(actRoll((ride-0.078)/0.95))
         }
+        if let step = firework.step { w = step }
         seated = ride >= ActRig.land ? seated+dt : 0
-        let spring = sin(seated*20)*pow(max(0,1-seated/0.6),3)
+        var spring = sin(seated*20)*pow(max(0,1-seated/0.6),3)
+        if dizzy.time != nil { spring += dizzy.bump }
         pitch = 0.021*spring+slope-brake*sin(stopped*22)*0.045*max(0,0.42-stopped)
         body = Matrix.move(0,-spring*0.103,0) * .rotate(pitch) * .scale(1,1+0.005*low,1)
         if part == .choose {

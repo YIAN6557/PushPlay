@@ -51,7 +51,11 @@ fragment float4 surface(Varying v [[stage_in]], bool front [[front_facing]],
         float4 tuft = albedo.sample(filtered,uv);
         float coverage = smoothstep(.027,.88,tuft.a);
         if (coverage<.035) discard_fragment();
-        return float4(displayRGB(v.color.rgb*(.65+.61*tuft.r)),coverage);
+        float3 hair = v.color.rgb*(.65+.61*tuft.r);
+#ifdef FIREWORK
+        hair += festivalLight(v.world,raw,f)*(.068+.74*hair);
+#endif
+        return float4(displayRGB(hair),coverage);
     }
     float side = front ? 1. : -1.;
     float3 geom = raw*side;
@@ -115,6 +119,10 @@ fragment float4 surface(Varying v [[stage_in]], bool front [[front_facing]],
         lit = .91*l.diffuse+l.spec*mix(.62,.18,fur);
         lit += base*(.12+.29*soft+.17*(1.-fur))+sqrt(base)*(.058+.37*soft)*edge*edge*fur;
     }
+#ifdef FIREWORK
+    float edge = 1.-saturate(dot(N,V));
+    lit += festivalLight(v.world,N,f)*(.045+.62*base+edge*edge*(.13+.25*metal));
+#endif
     return float4(displayRGB(lit),m.base.a);
 }
 

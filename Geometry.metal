@@ -8,6 +8,9 @@ struct Frame {
     EyeData eyes[2];
     float4x4 root;
     float4 stage;
+#ifdef FIREWORK
+    float4 flare, tint;
+#endif
 };
 struct Object {
     float4x4 model;

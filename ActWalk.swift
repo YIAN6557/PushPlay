@@ -103,6 +103,21 @@ struct ActWalk: Sendable {
         }
     }
 
+    // 地面上从一点到另一点。先转向去路，到站前转到要用的朝向；退步时一路匀转。
+    static func dash(_ a: Vec, _ b: Vec, _ from: Float, _ to: Float, seconds: Float, facing: Bool = true) -> ActWalk {
+        let d = simd_distance(a,b)
+        let way = atan2(b.z-a.z,b.x-a.x)
+        let heading = way+2 * .pi*((from-way)/(2 * .pi)).rounded()
+        let pairs = min((d/1.26+0.15).rounded(),floor((5.4*seconds-1)/2))
+        let count = max(3,1+2*Int(pairs)), length = d/(Float(count)-1.3)
+        // 路长时到跟前才转身，尾巴不会扫过半辆车。
+        let late = max(0.58,1-1.1/max(d,0.01))
+        return ActWalk(count,false,length > 0.74,length) { t in
+            let turn = facing ? actMix(actMix(from,heading,actRamp(0,0.42,t)),to,actRamp(late,1,t)) : actMix(from,to,actRamp(0,1,t))
+            return ActStep(at:actMix(a,b,t),angle:turn)
+        }
+    }
+
     private init(_ n: Int, _ reverse: Bool, _ quick: Bool = false, _ stepLength: Float? = nil, _ f: @escaping @Sendable (Float) -> ActStep) {
         count = n
         self.quick = quick
